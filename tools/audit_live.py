@@ -1,16 +1,18 @@
 """Strict run of the live suite: a check that did not run is never reported as a success."""
 
+import os
 import sys
 from collections import Counter
+from pathlib import Path
 
 import pytest
 
 from alt_ani_cli.paths import ENV_FLARESOLVERR_URL, flaresolverr_url
 
-# pytest itself uses 0-5
+# pytest itself uses 0-6
 EXIT_NOT_EXECUTABLE = 10
 EXIT_PARTIAL = 11
-DEFAULT_TARGET = "tests/live"
+ROOT = Path(__file__).resolve().parent.parent
 
 
 class Tally:
@@ -48,11 +50,17 @@ def verdict(pytest_exit: int, counts: Counter[str]) -> tuple[str, int]:
 
 
 def main(argv: list[str]) -> int:
+    refused = "arguments" if argv else "PYTEST_ADDOPTS" if os.environ.get("PYTEST_ADDOPTS", "").strip() else None
+    if refused:
+        print(f"LIVE AUDIT: FAIL ({refused} not accepted, the audit always runs all of tests/live; use pytest directly)")
+        return int(pytest.ExitCode.USAGE_ERROR)
     if not flaresolverr_url():
         print(f"LIVE AUDIT: NOT_EXECUTABLE ({ENV_FLARESOLVERR_URL} is not set)")
         return EXIT_NOT_EXECUTABLE
     tally = Tally()
-    pytest_exit = int(pytest.main(["-m", "integration", "-v", "-ra", "--no-cov", *(argv or [DEFAULT_TARGET])], plugins=[tally]))
+    # configured addopts could narrow the collection just like PYTEST_ADDOPTS
+    isolated = ["-c", str(ROOT / "pyproject.toml"), "-o", "addopts="]
+    pytest_exit = int(pytest.main([*isolated, "-m", "integration", "-v", "-ra", str(ROOT / "tests" / "live")], plugins=[tally]))
     status, exit_code = verdict(pytest_exit, tally.counts)
     names = ("passed", "failed", "errors", "skipped", "deselected")
     print(f"LIVE AUDIT: {status} " + " ".join(f"{name}={tally.counts[name]}" for name in names))

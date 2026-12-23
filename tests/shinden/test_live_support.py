@@ -42,6 +42,12 @@ class TestReadFullPages:
         with pytest.raises(AssertionError, match="page 1 has 28 rows"):
             read_full_pages([shinden_html("episodes_frieren.html")])
 
+    @pytest.mark.parametrize("broken", [1, 100])
+    def test_unreadable_rows_are_rejected(self, catalogue, broken):
+        damaged = catalogue[1].replace('class="ep-row__link"', 'class="ep-row__broken"', broken)
+        with pytest.raises(AssertionError, match=rf"page 2 has unreadable rows: {{'no_link': {broken}}}"):
+            read_full_pages([catalogue[0], damaged])
+
     def test_one_time_per_page_and_run(self, catalogue):
         times = parse_times_ms(catalogue, runs=2)
         assert len(times) == 4
@@ -67,6 +73,8 @@ class TestCheckParagraphBreaks:
             ("<p>Jeden.</p><p>Dwa.</p>", 2),
             ("Przed.<p>Jeden.<br>Dwa.</p><p> </p><p>Trzy <em>x</em>.</p>Po.", 2),
             ("Jeden.<br>Dwa.", 0),
+            ("To jest przykład.<p>przykład.</p><p>Dalej.</p>", 2),
+            ("<p>Raz.</p><p>Raz.</p>", 2),
         ],
     )
     def test_accepts_the_parsed_description(self, inner, count):
@@ -79,6 +87,8 @@ class TestCheckParagraphBreaks:
             ("<p>Jeden.</p><p>Dwa.</p>", "Jeden.Dwa."),
             ("<p>Jeden.</p><p>Dwa.</p>", "Jeden. Dwa."),
             ("<p>Jeden.<br>Dwa.</p><p>Trzy.</p>", "Jeden.\n\nDwa.Trzy."),
+            ("To jest przykład.<p>przykład.</p><p>Dalej.</p>", "To jest przykład.\n\nprzykład.Dalej."),
+            ("Raz.<p>Raz.</p><p>Dwa.</p>", "Raz.Raz.\n\nDwa."),
         ],
     )
     def test_lost_break_is_caught(self, inner, glued):

@@ -1,6 +1,7 @@
 """Tests for tools/audit_live.py on small local suites; the real live suite is never run here."""
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -20,15 +21,27 @@ _UNMARKED = "def test_plain(): pass\n"
 
 @pytest.fixture
 def audit(tmp_path):
-    def _run(files: dict[str, str], *args: str, url: str | None = "http://127.0.0.1:9") -> tuple[int, str]:
-        (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers = integration: x\n", encoding="utf-8")
+    """The script audits the checkout it lives in, so a copy in tmp_path only ever sees the synthetic tests/live."""
+
+    def _run(
+        files: dict[str, str], *args: str, url: str | None = "http://127.0.0.1:9", addopts: str | None = None, config: str = ""
+    ) -> tuple[int, str]:
+        live = tmp_path / "tests" / "live"
+        live.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "tools").mkdir(exist_ok=True)
+        script = shutil.copy(_REPO_ROOT / "tools" / "audit_live.py", tmp_path / "tools")
+        (tmp_path / "pyproject.toml").write_text(
+            f"[tool.pytest.ini_options]\nmarkers = ['integration: x']\n{config}\n", encoding="utf-8"
+        )
         for name, body in files.items():
-            (tmp_path / name).write_text(body, encoding="utf-8")
+            (live / name).write_text(body, encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if k != ENV_FLARESOLVERR_URL and not k.startswith(("PYTEST_", "COV_"))}
         if url is not None:
             env[ENV_FLARESOLVERR_URL] = url
+        if addopts is not None:
+            env["PYTEST_ADDOPTS"] = addopts
         done = subprocess.run(
-            [sys.executable, str(_REPO_ROOT / "tools" / "audit_live.py"), str(tmp_path), *args],
+            [sys.executable, script, *args],
             cwd=tmp_path,
             env=env,
             capture_output=True,
@@ -90,16 +103,39 @@ class TestAuditLive:
             "LIVE AUDIT: PARTIAL passed=1 failed=0 errors=0 skipped=1 deselected=0",
         )
 
-    def test_usage_error_keeps_the_pytest_code(self, audit):
-        code, line = audit({"test_a.py": _HEADER + _PASS}, "--no-such-option")
-        assert (code, line.split()[2]) == (4, "FAIL")
+    @pytest.mark.parametrize(
+        ("args", "addopts"),
+        [
+            (["tests/live/test_a.py"], None),
+            (["--collect-only"], None),
+            (["--setup-only"], None),
+            ([], "--ignore=tests/live/test_b.py"),
+            ([], "--lf"),
+            ([], "--collect-only"),
+        ],
+    )
+    def test_pytest_settings_are_refused_before_anything_runs(self, audit, tmp_path, args, addopts):
+        marker = tmp_path / "ran"
+        files = {"test_a.py": f"{_HEADER}open({str(marker)!r}, 'w').close()\n{_PASS}", "test_b.py": _HEADER + _FAIL}
+        code, line = audit(files, *args, addopts=addopts)
+        assert code == 4
+        assert line.startswith("LIVE AUDIT: FAIL (")
+        assert ("PYTEST_ADDOPTS" in line) == (addopts is not None)
+        assert not marker.exists()
 
-    def test_collect_only_is_not_a_success(self, audit):
-        code, line = audit({"test_a.py": _HEADER + _PASS}, "--collect-only")
-        assert (code, line.split()[2]) == (10, "NOT_EXECUTABLE")
+    @pytest.mark.parametrize("config", ["", "addopts = '--ignore=tests/live/test_b.py'"], ids=["plain", "configured_addopts"])
+    def test_every_module_runs(self, audit, config):
+        files = {"test_a.py": _HEADER + _PASS, "test_b.py": _HEADER + _FAIL}
+        assert audit(files, addopts=" ", config=config) == (
+            1,
+            "LIVE AUDIT: FAIL passed=1 failed=1 errors=0 skipped=0 deselected=0",
+        )
 
-    def test_result_file_of_an_earlier_run_is_ignored(self, audit, tmp_path):
-        report = tmp_path / "pytest_result.xml"
-        assert audit({"test_a.py": _HEADER + _PASS}, f"--junitxml={report}")[0] == 0
-        assert report.exists()
+    def test_warning_limit_keeps_the_pytest_code(self, audit):
+        noisy = f"{_HEADER}import warnings\ndef test_ok(): warnings.warn('x')\n"
+        code, line = audit({"test_a.py": noisy}, config="max_warnings = '0'")
+        assert (code, line.split()[2]) == (6, "FAIL")
+
+    def test_earlier_success_does_not_count(self, audit):
+        assert audit({"test_a.py": _HEADER + _PASS})[0] == 0
         assert audit({"test_a.py": _HEADER + _SKIP})[0] == 10

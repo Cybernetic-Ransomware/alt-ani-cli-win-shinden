@@ -61,10 +61,14 @@ def hit_by_id(hits: Sequence[SeriesHit], series_id: str) -> SeriesHit:
 
 def read_full_pages(pages: Sequence[str]) -> list[series._EpisodePage]:
     """Raw rows only: a long catalogue may have no playable episode at all."""
-    parsed = [series._parse_page(html, ParseTally("episodes")) for html in pages]
+    parsed = []
     seen: set[str] = set()
-    for number, page in enumerate(parsed, start=1):
+    for number, html in enumerate(pages, start=1):
+        tally = ParseTally("episodes")
+        page = series._parse_page(html, tally)
+        parsed.append(page)
         keys = set(page.row_keys)
+        assert not tally.invalid, f"page {number} has unreadable rows: {dict(tally.invalid)}"
         assert len(page.row_keys) == series.EPISODES_PER_PAGE, f"page {number} has {len(page.row_keys)} rows"
         assert len(keys) == len(page.row_keys), f"page {number} repeats its own rows"
         repeated = len(keys & seen)
@@ -98,10 +102,10 @@ def check_paragraph_breaks(html: str, description: str) -> int:
         breaks.add(len(joined))
     position = 0
     for number, text in enumerate(source, start=1):
-        start = joined.find(text, position)
-        position = start + len(text)
+        starts = [at for at in sorted(breaks) if at >= position and joined.startswith(text, at) and at + len(text) in breaks]
         # booleans only, so a failure never prints the description
-        found, separated = start >= 0, start in breaks and position in breaks
+        found, separated = text in joined[position:], bool(starts)
         assert found, f"source paragraph {number} of {len(source)} is missing from the description"
         assert separated, f"source paragraph {number} of {len(source)} is glued to its neighbour"
+        position = starts[0] + len(text)
     return len(source)
