@@ -612,6 +612,16 @@ class TestNoninteractiveIncompleteEpisodeList:
 
         self._assert_nothing_happened(site, history, actions)
 
+    @pytest.mark.parametrize("download, missing", [(False, 3), (True, 2)])
+    def test_resume_cannot_skip_a_rejected_row(self, download, missing, site, transport, engine, history, actions, cli_paths):
+        html = episodes_html(_EPISODES).replace(f'ep-row__no">{missing}<', 'ep-row__no">?<')
+        transport.route(f"{SERIES_URL}/episodes", html)
+
+        with pytest.raises(IncompleteEpisodeListError, match="invalid_rows"):
+            run(options(url=None, resume=True, download=download), engine, cli_paths)
+
+        self._assert_nothing_happened(site, history, actions)
+
     def test_complete_listing_still_plays(self, engine, actions, cli_paths):
         run(options(), engine, cli_paths)
 

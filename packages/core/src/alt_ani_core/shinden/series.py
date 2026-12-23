@@ -64,7 +64,7 @@ def _get_page(client: HttpSession, series_url: str, page: int) -> HttpResponse:
 
 
 def list_episodes(client: HttpSession, ref: SeriesRef, *, cancel: CancelToken = NEVER) -> EpisodeListing:
-    """Pages come newest-first, so a listing cut short lacks the oldest episodes; drift on any page raises."""
+    """Keep usable rows for manual selection. Rejected rows can leave gaps anywhere in the listing."""
     resp = _get_page(client, ref.url, 1)
     if resp.status_code == 404 and "/series/" in ref.url:
         # A history entry may point at /series/ for a title that has since lost its online episodes.
@@ -116,6 +116,9 @@ def list_episodes(client: HttpSession, ref: SeriesRef, *, cancel: CancelToken = 
         diagnostics.shinden_count_mismatch(_PAGE, "total", expected=first.total, actual=len(seen_keys))
         if first.total - len(seen_keys) > MAX_TOTAL_SHORTFALL:
             reason = "count_mismatch"
+    # Raw row keys include malformed entries. A matching counter alone cannot make resume safe.
+    if reason is None and rows and tally.invalid:
+        reason = "invalid_rows"
     if reason is not None:
         diagnostics.shinden_episodes_incomplete(ref.id, pages_fetched, pages_total, reason)
 

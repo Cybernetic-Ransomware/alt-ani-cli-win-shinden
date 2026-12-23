@@ -262,7 +262,7 @@ private fun Episodes(load: Load<EpisodePage>, watch: Load<SeriesWatch>, flow: Ca
         is Load.Ready -> {
             val page = load.value
             if (page.episodes.isEmpty()) return Text("No episodes available online.")
-            page.incompleteReason?.let { Note("Episode list incomplete ($it): the oldest episodes may be missing.") }
+            page.incompleteReason?.let { Note("Some episodes may be missing from the list ($it).") }
             val rows = page.episodes.sortedBy { it.number }
             val known = (watch as? Load.Ready)?.value
             val last = known?.lastOpened?.number
