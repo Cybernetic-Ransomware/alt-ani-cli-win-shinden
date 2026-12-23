@@ -62,7 +62,8 @@ class _CountingSession:
 
 
 def _request(user_properties: list) -> SimpleNamespace:
-    return SimpleNamespace(node=SimpleNamespace(user_properties=user_properties))
+    config = SimpleNamespace(getoption=lambda name, default: default)
+    return SimpleNamespace(node=SimpleNamespace(user_properties=user_properties), config=config)
 
 
 @pytest.fixture

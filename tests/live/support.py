@@ -96,8 +96,9 @@ def parse_times_ms(pages: Sequence[str], runs: int) -> list[float]:
 
 
 def report(request, record: dict) -> None:
-    # the record_property fixture would warn about the junit_family that `just test-live` runs with
-    request.node.user_properties.append((AUDIT_PROPERTY, record))
+    # pytest would copy it into the JUnit testcase, which the default xunit2 schema forbids
+    if not request.config.getoption("xmlpath", None):
+        request.node.user_properties.append((AUDIT_PROPERTY, record))
 
 
 def parse_time_record(backend: str, pages: Sequence[str]) -> dict:

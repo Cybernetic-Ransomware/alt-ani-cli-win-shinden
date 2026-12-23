@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 from live import support
@@ -220,6 +221,20 @@ class TestAuditData:
         assert " total=0 " in data[0]
         assert done.returncode == 1
         assert done.stdout.splitlines()[-1] == "LIVE AUDIT: FAIL passed=1 failed=1 errors=0 skipped=1 deselected=0"
+
+    def test_junit_report_keeps_to_the_default_schema(self, tmp_path):
+        """xunit2 allows no properties inside a testcase."""
+        suite = tmp_path / "test_a.py"
+        suite.write_text(
+            f"from live.support import report\ndef test_ok(request): report(request, {_series(total=4)!r})\n", encoding="utf-8"
+        )
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "COV_"))}
+        env["PYTHONPATH"] = str(_REPO_ROOT / "tests")
+        command = [sys.executable, "-W", "error", "-m", "pytest", "--junitxml=report.xml", suite.name]
+        done = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+        assert done.returncode == 0, done.stdout
+        (case,) = ElementTree.parse(tmp_path / "report.xml").iter("testcase")
+        assert [child.tag for child in case] == []
 
 
 class TestDataLine:
