@@ -260,6 +260,25 @@ some or when `PYTEST_ADDOPTS` is set; `addopts` from `pyproject.toml` is ignored
 `just test-live`. It cannot tell that a test was removed from the repository, or left out by a `conftest.py`, other pytest
 settings or a plugin, and `PASS` covers only what the tests assert — it does not confirm playback.
 
+Before the status line the audit prints what the passed tests measured, one `LIVE DATA` line per record. The numbers are
+information only and never change the status. An example with made-up values:
+
+```text
+LIVE DATA series series_id=61064 hits=4 total=4 pages_fetched=1 complete=yes incomplete_reason=none episode_id=227851 sources=9
+LIVE DATA catalogue_page series_id=12 page=1 rows=100 playable=0 unavailable=100
+LIVE DATA parse_time backend=selectolax rows=100,100 bytes_max=74028 p95_ms=3.8
+LIVE DATA parse_time backend=stdlib rows=100,100 bytes_max=74028 p95_ms=11.1
+LIVE AUDIT: PASS passed=15 failed=0 errors=0 skipped=0 deselected=0
+```
+
+| Record | Fields |
+|--------|--------|
+| `series` | search hits collected (`hits`) and the site's own counter (`total`), result pages read, completeness, the episode checked and its usable `sources` |
+| `catalogue_page` | raw `rows` on one page of a long episode list, split into `playable` and `unavailable` |
+| `parse_time` | episode list parsing on this computer per HTML backend: `rows` on each page, largest page in bytes, 95th percentile in milliseconds |
+
+`unknown` means the page gave no such value, which is not the same as `0`; `unrecognised` replaces a value the report does not expect.
+
 ```powershell
 uv run python tools/debug_embed.py https://example-embed-host.com/e/abc123
 just replay-failures "$env:LOCALAPPDATA\alt-ani-cli\alt-ani-cli\Cache\diagnostics\session_20260919_232825_752907.log"
