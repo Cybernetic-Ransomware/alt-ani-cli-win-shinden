@@ -26,7 +26,17 @@ from alt_ani_core.testing import RecordingSink
 from alt_ani_core.transfer import TransferFailed
 
 from .servers import SECRET, Resource, ServerState, random_body, serve
-from .support import SERIES, FakeSources, GatedTransfer, episode, make_queue, player, progressive, wait_for
+from .support import (
+    SERIES,
+    FakeSources,
+    GatedTransfer,
+    episode,
+    make_queue,
+    player,
+    progressive,
+    wait_for,
+    wait_full_pass,
+)
 
 pytestmark = pytest.mark.loopback
 
@@ -219,9 +229,11 @@ class TestStopping:
     def test_close_keeps_a_network_wait(self, tmp_path):
         gate = GatedTransfer()
         queue, state, network, job = self._running(tmp_path, gate)
-        state.queue.hold(job.id, WaitReason.NETWORK)
+        # only a pass that already read the new network stops the job; a stale Wi-Fi pass would lift the wait
+        network.set(NetworkKind.CELLULAR)
+        wait_for(lambda: _job_state(state, job.id) is JobState.STOPPING)
         gate.io_done.set()
-        queue.close()
+        assert queue.close()
         settled = state.queue.get(job.id)
         assert (settled.state, settled.wait_reason) == (JobState.WAITING, WaitReason.NETWORK)
 
@@ -283,8 +295,7 @@ class TestNetwork:
         try:
             for kind in (NetworkKind.OFFLINE, NetworkKind.CELLULAR, NetworkKind.WIFI, NetworkKind.OFFLINE, NetworkKind.WIFI):
                 network.set(kind)
-                threading.Event().wait(0.05)
-            threading.Event().wait(0.2)
+                wait_full_pass(queue)
             assert _job_state(state, job.id) is JobState.PAUSED
         finally:
             queue.close()
@@ -303,7 +314,7 @@ class TestConditions:
             wait_for(lambda: state.queue.get(job.id).wait_reason is WaitReason.INTERACTION)
             assert sink.of(InteractionRequired)[0].scope == "shinden"
             network.set(NetworkKind.OFFLINE)
-            threading.Event().wait(0.1)
+            wait_full_pass(queue)
             assert state.queue.get(job.id).wait_reason is WaitReason.INTERACTION
             sources.open_error = None
             queue.complete_interaction(job.id, InteractionGrant("shinden", values={"cf": SECRET}))

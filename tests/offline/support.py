@@ -134,6 +134,12 @@ def make_queue(tmp_path: Path, sources, **kwargs) -> tuple[OfflineQueue, LocalSt
     return queue, state, network
 
 
+def wait_full_pass(queue: OfflineQueue) -> None:
+    """Returns once a scheduler pass that began after this call has ended, so it saw every change made before."""
+    seen = queue._scheduler.ticks
+    wait_for(lambda: queue._scheduler.ticks >= seen + 2)
+
+
 def wait_for(predicate: Callable[[], object], timeout: float = 15.0, interval: float = 0.01):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

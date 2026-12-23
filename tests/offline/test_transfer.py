@@ -154,10 +154,15 @@ class TestProgressiveTransfer:
             elif change == "ignore_range":
                 state.ignore_range = True
             else:
+                replacement = Resource(random_body(2_000_000), '"e2"')
+                probed = threading.Event()
 
                 def swap_after_head(method, _path):
+                    # runs before the reply is chosen, so swapping on HEAD would change its answer too
                     if method == "HEAD":
-                        state.resources["/v.mp4"] = Resource(random_body(2_000_000), '"e2"')
+                        probed.set()
+                    elif probed.is_set():
+                        state.resources["/v.mp4"] = replacement
 
                 state.on_request = swap_after_head
             with pytest.raises(ResumeRefused):

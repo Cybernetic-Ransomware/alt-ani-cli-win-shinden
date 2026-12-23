@@ -61,6 +61,7 @@ class TestBatches:
 
     def test_reserved_locator_is_refused(self, v2):
         (item,) = v2.download(1)
+        assert v2.data("executor_stop")["ended"]
         (job,) = v2.enqueue((2,))
         (runtime,) = v2.bridge._runtimes.values()
         with runtime.state.database.write() as conn:

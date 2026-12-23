@@ -315,8 +315,8 @@ class TestStoreOutage:
         try:
             assert gate.started.acquire(timeout=10)
             (attempt,) = queue._scheduler.active
-            failing.set()
             started = time.monotonic()
+            failing.set()
             wait_for(lambda: gate.active == 0, timeout=10)
             assert time.monotonic() - started >= fast_config().unreadable_stop_sec
             assert attempt.stop_kind == "store_unreadable"
@@ -636,7 +636,8 @@ class TestStoreFailureDuringAttempt:
         queue.start()
         wait_for(lambda: "defer" in [e.operation for e in sink.of(StoreUnavailable)])
         (attempt,) = queue._scheduler.active
-        assert attempt.io_ended and not attempt.done
+        wait_for(lambda: attempt.io_ended)
+        assert not attempt.done
         assert queue.close()
         assert state.queue.get(job.id).state is JobState.RUNNING
         for fault in faults:
@@ -666,7 +667,8 @@ class TestStoreFailureDuringAttempt:
         try:
             wait_for(lambda: "defer" in [e.operation for e in sink.of(StoreUnavailable)])
             (attempt,) = queue._scheduler.active
-            assert attempt.io_ended and not attempt.done
+            wait_for(lambda: attempt.io_ended)
+            assert not attempt.done
             assert state.queue.get(job.id).state is JobState.RUNNING
             evidence.held.clear()
             wait_for(lambda: state.queue.get(job.id).state is JobState.COMPLETED)
@@ -698,7 +700,8 @@ class TestStoreFailureDuringAttempt:
             (attempt,) = queue._scheduler.active
             recorded = state.queue.get(job.id)
             assert (recorded.state, _evidence_kind(recorded)) == (JobState.RUNNING, KIND_COMPLETE)
-            assert attempt.io_ended and not attempt.done
+            wait_for(lambda: attempt.io_ended)
+            assert not attempt.done
             if restart:
                 assert queue.close()
                 defer.held.clear()

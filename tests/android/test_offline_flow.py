@@ -4,11 +4,11 @@ import os
 import shutil
 import stat
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
+from alt_ani_core.cancel import CancelToken
 from tools.android.controlled_server import MEDIA, Scenario
 
 from .flow import Flow, wait_until
@@ -25,9 +25,16 @@ def _held_scenario() -> Scenario:
     return Scenario(kind="progressive", etag=True, stall_files={"video.mp4": STALL_AT}, stall_skip=1, pad_bytes=PAD)
 
 
-def _release_after_the_monitor(server) -> None:
-    """Actions reach the attempt at the next 0.25 s monitor pass; releasing earlier would let the transfer finish."""
-    time.sleep(1.0)
+def _active_token(flow: Flow) -> CancelToken:
+    """Taken before the action that stops the attempt: once it ends, the scheduler no longer lists it."""
+    (runtime,) = flow.bridge._runtimes.values()
+    (attempt,) = runtime.queue._scheduler.active
+    return attempt.token
+
+
+def _release_after_the_monitor(server, token: CancelToken) -> None:
+    """Actions reach the attempt at a later monitor pass; releasing earlier would let the transfer finish."""
+    wait_until(lambda: token.cancelled)
     server.state.release()
 
 
@@ -160,8 +167,9 @@ class TestInterruptedTransfers:
         flow.data("executor_start")
         wait_until(lambda: _held(server, flow.root))
         job = flow.job(job_id)
+        token = _active_token(flow)
         flow.data("queue_pause", job_id=job_id, expected_revision=job["revision"])
-        _release_after_the_monitor(server)
+        _release_after_the_monitor(server, token)
         paused = flow.wait_job(job_id, "paused")
         part = next((flow.root / ".work").rglob("*.part"))
         assert part.stat().st_size >= paused["bytes_done"] > 0
@@ -184,8 +192,9 @@ class TestInterruptedTransfers:
         flow.data("executor_start")
         wait_until(lambda: _held(server, flow.root))
         assert list((flow.root / ".work").rglob("*.part"))
+        token = _active_token(flow)
         flow.data("queue_cancel", job_id=job_id, expected_revision=flow.job(job_id)["revision"])
-        _release_after_the_monitor(server)
+        _release_after_the_monitor(server, token)
         flow.wait_job(job_id, "cancelled")
         wait_until(lambda: not list((flow.root / ".work").rglob("*/*")))
         assert flow.data("library_list")["items"] == []
@@ -197,8 +206,9 @@ class TestNetworkAndPreferences:
         _, _, job_id = flow.enqueue()
         flow.data("executor_start")
         wait_until(lambda: _held(server, flow.root))
+        token = _active_token(flow)
         flow.data("network_set", kind="offline")
-        _release_after_the_monitor(server)
+        _release_after_the_monitor(server, token)
         job = flow.wait_job(job_id, "waiting")
         assert (job["wait_reason"], job["retry_count"]) == ("network", 0), job
         flow.data("network_set", kind="wifi")
@@ -212,8 +222,9 @@ class TestNetworkAndPreferences:
         _, _, job_id = flow.enqueue()
         flow.data("executor_start")
         wait_until(lambda: _held(server, flow.root))
+        token = _active_token(flow)
         flow.data("preferences_update", changes={"download_network": "wifi_only"}, expected_revision=prefs["revision"])
-        _release_after_the_monitor(server)
+        _release_after_the_monitor(server, token)
         assert flow.wait_job(job_id, "waiting")["wait_reason"] == "network"
 
 
