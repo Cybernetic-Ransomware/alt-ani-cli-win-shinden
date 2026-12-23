@@ -201,6 +201,8 @@ just test           # run tests
 just lint           # ruff check + format check, ty, import contracts, codespell, bandit
 just format         # apply ruff formatting
 just package        # build both wheels and check them in clean virtual environments
+just test-live      # opt-in checks against live shinden.pl; all skipped without ALT_ANI_CLI_FLARESOLVERR_URL
+just audit-live     # the same checks, but anything that did not run gives a non-zero exit code
 just replay-failures "PATH_TO_LOG"  # replay resolve_result failures from a diagnostics session log
 ```
 
@@ -240,6 +242,23 @@ Scripts in `tools/` are used during development to inspect the shinden.pl API. T
 | `tools/debug_embed.py <url>` | Scans a player JS bundle for CDN domains and HLS/token patterns — used to reverse-engineer new embed hosts |
 | `tools/replay_failed_resolvers.py <log>` | Replays `resolve_result ok=False` entries from a diagnostics session log against live hosts, showing a BEFORE/NOW comparison per case — also available as `just replay-failures <log>` |
 | `tools/check_packaging.py` | Builds both wheels and checks entry points, packaged content and a terminal-free engine in clean virtual environments — also `just package` |
+| `tools/audit_live.py` | Runs `tests/live` strictly and ends with a `LIVE AUDIT: <status>` line — also `just audit-live` |
+
+Run `uv run python tools/audit_live.py` directly when the exact exit code matters: `just` may replace it with its own on Windows.
+Exit codes:
+
+| Code | Status | Meaning |
+|------|--------|---------|
+| 0 | `PASS` | every live test ran and passed |
+| 10 | `NOT_EXECUTABLE` | `ALT_ANI_CLI_FLARESOLVERR_URL` is not set, or no test passed because all were skipped |
+| 11 | `PARTIAL` | the tests that ran passed, but some were skipped or deselected |
+| 5 | `NOT_EXECUTABLE` | pytest collected no live tests |
+| 1–4, 6 | `FAIL` | pytest's own code: failures or errors, interruption, internal error, usage error, warning limit exceeded |
+
+The audit always runs the whole of `tests/live`. It takes no arguments and stops with code 4 before any request when it gets
+some or when `PYTEST_ADDOPTS` is set; `addopts` from `pyproject.toml` is ignored. To run a part of the suite, use pytest or
+`just test-live`. It cannot tell that a test was removed from the repository, or left out by a `conftest.py`, other pytest
+settings or a plugin, and `PASS` covers only what the tests assert — it does not confirm playback.
 
 ```powershell
 uv run python tools/debug_embed.py https://example-embed-host.com/e/abc123

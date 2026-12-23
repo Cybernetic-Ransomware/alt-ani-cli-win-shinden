@@ -152,6 +152,34 @@ class TestParseDescription:
         _parse_description(tree)
         assert tree.html == before
 
+    def test_adjacent_p_elements_are_separate_paragraphs(self):
+        inner = '<div class="sh-d sh-d--opis"><p>Pierwszy akapit.</p><p>Drugi akapit.</p></div>'
+        assert _description(inner) == "Pierwszy akapit.\n\nDrugi akapit."
+
+    @pytest.mark.parametrize(
+        ("inner", "expected"),
+        [
+            ("<p>Jeden.</p>\n  <p>Dwa.</p>", "Jeden.\n\nDwa."),
+            ("<p>Jeden.<br>Dwa.</p><p>Trzy.</p>", "Jeden.\n\nDwa.\n\nTrzy."),
+            ("<p>Jeden.</p><br><p>Dwa.</p>", "Jeden.\n\nDwa."),
+            ("Przed.<p>Środek.</p>Po.", "Przed.\n\nŚrodek.\n\nPo."),
+            ("<p></p><p>Jeden.</p><p> \n\t </p><p>&nbsp;</p><p><em> </em></p><p>Dwa.</p><p></p>", "Jeden.\n\nDwa."),
+            ("<p>pół<em>słowa</em>dalej</p><p>Tom &amp; <b>Jerry</b></p>", "półsłowadalej\n\nTom & Jerry"),
+        ],
+        ids=["whitespace_between", "br_inside_p", "br_between_p", "text_around_p", "empty_p", "inline_and_entities"],
+    )
+    def test_p_boundaries(self, inner, expected):
+        assert _description(inner) == expected
+
+    def test_tree_with_p_is_not_mutated(self):
+        def shape(node):
+            return [(child.tag, child.text_content, shape(child)) for child in node.iter(include_text=True)]
+
+        tree = parse_html('<div id="description">a<p>b<br>c</p><p></p>d</div>')
+        before = shape(tree.css_first("div#description"))
+        _parse_description(tree)
+        assert shape(tree.css_first("div#description")) == before
+
     def test_missing_node_returns_empty(self):
         assert _parse_description(parse_html("<div class='nothing'></div>")) == ""
 

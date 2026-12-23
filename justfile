@@ -43,6 +43,10 @@ test-cov:
 test-live:
     uv run pytest -m integration tests/live -v --no-cov
 
+# Same checks, but skipped or missing tests are never a success (exit codes: README, Developer tools)
+audit-live:
+    uv run python tools/audit_live.py
+
 # Replay resolve_result failures from a diagnostics session log against live hosts
 replay-failures LOG:
     uv run python tools/replay_failed_resolvers.py "{{LOG}}"
