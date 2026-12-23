@@ -30,6 +30,7 @@ class TestPreview:
 
     def test_skips_queued_and_downloaded(self, v2):
         v2.download(1)
+        assert v2.data("executor_stop")["ended"]
         v2.enqueue((2,))
         preview = v2.plan((1, 2, 3))
         assert [e["number"] for e in preview["plan"]["episodes"]] == [3]
