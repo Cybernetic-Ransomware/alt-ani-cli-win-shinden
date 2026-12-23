@@ -1,0 +1,107 @@
+"""Request-free parts of the live checks, so tests/shinden can verify them offline."""
+
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from alt_ani_core.dom import parse as parse_html
+from alt_ani_core.dom import selectolax_backend, stdlib_backend
+from alt_ani_core.models import SeriesHit
+from alt_ani_core.shinden import series
+from alt_ani_core.shinden.utils import ParseTally
+from alt_ani_core.transport.api import HttpStatusError
+
+BACKENDS = {"selectolax": selectolax_backend.parse, "stdlib": stdlib_backend.parse}
+
+FRIEREN_ID = "61064"
+FRIEREN_SEQUEL_ID = "68641"
+# "one piece" itself has no online episodes, so its sample is the Fan Letter special
+EPISODE_SAMPLES = {"frieren": FRIEREN_ID, "one piece": "68742", "spy x family": "67898"}
+LONG_CATALOGUE_URL = "https://shinden.pl/titles/12-one-piece"
+
+
+@dataclass(frozen=True)
+class Recorded:
+    status_code: int
+    text: str
+    url: str
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise HttpStatusError(self.status_code, url=self.url)
+
+
+class Recorder:
+    """Records live answers on the first pass and replays them afterwards, so every reader sees the same bytes."""
+
+    def __init__(self, live) -> None:
+        self._live = live
+        self.answers: dict[tuple[str, tuple], Recorded] = {}
+
+    def get(self, url, *, headers=None, params=None):
+        key = (url, tuple(sorted((params or {}).items())))
+        if key not in self.answers:
+            if self._live is None:
+                raise AssertionError(f"not recorded: {url} {params}")
+            resp = self._live.get(url, headers=headers, params=params)
+            self.answers[key] = Recorded(resp.status_code, resp.text, url)
+        return self.answers[key]
+
+    def replay(self) -> Recorder:
+        copy = Recorder(None)
+        copy.answers = self.answers
+        return copy
+
+
+def hit_by_id(hits: Sequence[SeriesHit], series_id: str) -> SeriesHit:
+    found = next((h for h in hits if h.id == series_id), None)
+    assert found is not None, f"series {series_id} is missing from {len(hits)} search hits"
+    return found
+
+
+def read_full_pages(pages: Sequence[str]) -> list[series._EpisodePage]:
+    """Raw rows only: a long catalogue may have no playable episode at all."""
+    parsed = [series._parse_page(html, ParseTally("episodes")) for html in pages]
+    seen: set[str] = set()
+    for number, page in enumerate(parsed, start=1):
+        keys = set(page.row_keys)
+        assert len(page.row_keys) == series.EPISODES_PER_PAGE, f"page {number} has {len(page.row_keys)} rows"
+        assert len(keys) == len(page.row_keys), f"page {number} repeats its own rows"
+        repeated = len(keys & seen)
+        assert repeated <= series.MAX_PAGE_OVERLAP, f"page {number} repeats {repeated} earlier rows"
+        seen |= keys
+    return parsed
+
+
+def parse_times_ms(pages: Sequence[str], runs: int) -> list[float]:
+    times = []
+    for _ in range(runs):
+        for html in pages:
+            tally = ParseTally("episodes")
+            start = time.perf_counter()
+            series._parse_page(html, tally)
+            times.append((time.perf_counter() - start) * 1000)
+    return times
+
+
+def _squeeze(text: str) -> str:
+    return "".join(text.split())
+
+
+def check_paragraph_breaks(html: str, description: str) -> int:
+    """Every non-empty source <p> must start and end at a paragraph break of the parsed description."""
+    source = [text for p in parse_html(html).css("div#description p") if (text := _squeeze(p.text()))]
+    joined = ""
+    breaks = {0}
+    for paragraph in description.split("\n\n"):
+        joined += _squeeze(paragraph)
+        breaks.add(len(joined))
+    position = 0
+    for number, text in enumerate(source, start=1):
+        start = joined.find(text, position)
+        position = start + len(text)
+        # booleans only, so a failure never prints the description
+        found, separated = start >= 0, start in breaks and position in breaks
+        assert found, f"source paragraph {number} of {len(source)} is missing from the description"
+        assert separated, f"source paragraph {number} of {len(source)} is glued to its neighbour"
+    return len(source)
