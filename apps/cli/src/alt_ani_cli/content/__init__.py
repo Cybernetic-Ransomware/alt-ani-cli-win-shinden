@@ -4,7 +4,7 @@ import yaml
 
 from alt_ani_core.errors import ShindenError
 from alt_ani_core.messages import MESSAGES
-from alt_ani_core.models import SearchResults
+from alt_ani_core.models import EpisodeListing, SearchResults
 from alt_ani_core.redaction import redact_text
 
 
@@ -38,3 +38,9 @@ def error_text(exc: ShindenError) -> str:
 def search_incomplete_text(results: SearchResults) -> str:
     total = results.total if results.total is not None else "?"
     return CONTENT["progress"]["search_incomplete"].format(shown=len(results.hits), total=total)
+
+
+def episodes_incomplete_text(listing: EpisodeListing) -> str:
+    progress = CONTENT["progress"]
+    reason = progress["episodes_incomplete_reasons"].get(listing.incomplete_reason, listing.incomplete_reason)
+    return progress["episodes_incomplete"].format(reason=reason, fetched=listing.pages_fetched, total=listing.pages_total)

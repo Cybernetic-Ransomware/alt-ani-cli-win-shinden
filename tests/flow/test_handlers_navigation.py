@@ -797,6 +797,26 @@ class TestIncompleteEpisodeList:
         assert state.episodes_complete is False
         assert "30/40" in mock_warn.call_args.args[0]
 
+    @pytest.mark.parametrize(
+        "reason, text",
+        [
+            ("page_limit", "seria przekracza limit pobieranych stron"),
+            ("http_error", "nie udało się pobrać kolejnej strony"),
+            ("repeated_page", "serwis powtórzył wcześniejszą stronę"),
+            ("empty_page", "serwis zwrócił pustą stronę"),
+            ("count_mismatch", "liczba odcinków nie zgadza się z licznikiem serwisu"),
+            ("invalid_rows", "nie udało się odczytać części odcinków"),
+            ("future_reason", "future_reason"),
+        ],
+    )
+    def test_fetch_warning_names_the_reason_and_keeps_page_counts(self, reason, text):
+        state = _listing_state(replace(_PARTIAL_LISTING, incomplete_reason=reason))
+        with patch("alt_ani_cli.ui.progress.warn") as mock_warn:
+            HANDLERS[Screen.FETCH_EPISODES](state)
+        mock_warn.assert_called_once_with(
+            f"Lista odcinków jest niepełna: {text} (pobrano 30/40 stron). Wybierz odcinek ręcznie."
+        )
+
     def test_complete_fetch_resets_flag(self):
         state = _listing_state(EpisodeListing(SERIES_REF, [EP1]), episodes_complete=False)
         HANDLERS[Screen.FETCH_EPISODES](state)

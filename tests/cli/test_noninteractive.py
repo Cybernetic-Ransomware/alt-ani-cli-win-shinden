@@ -578,13 +578,13 @@ class TestNoninteractiveIncompleteEpisodeList:
         history.record_watch(REF, 2.0)
         history.record_download(REF, 1.0)
 
-    def _assert_nothing_happened(self, site, history, actions):
+    def _assert_nothing_happened(self, site, history, actions, *, watched=2.0, downloaded=frozenset({1.0})):
         assert site.episode_urls == []
         assert site.xhr_urls == []
         actions.play.assert_not_called()
         actions.download.assert_not_called()
-        assert _last_watched(history) == [2.0]
-        assert _downloaded(history) == [frozenset({1.0})]
+        assert _last_watched(history) == [watched]
+        assert _downloaded(history) == [downloaded]
 
     @pytest.mark.parametrize(
         "overrides",
@@ -621,6 +621,23 @@ class TestNoninteractiveIncompleteEpisodeList:
             run(options(url=None, resume=True, download=download), engine, cli_paths)
 
         self._assert_nothing_happened(site, history, actions)
+
+    @pytest.mark.parametrize("download", [False, True], ids=["watch", "download"])
+    def test_resume_cannot_treat_a_rejected_last_row_as_finished(
+        self, download, site, transport, engine, history, actions, cli_paths, console
+    ):
+        history.record_watch(REF, 4.0)
+        for number in (2.0, 3.0, 4.0):
+            history.record_download(REF, number)
+        html = episodes_html(_EPISODES).replace('ep-row__no">5<', 'ep-row__no">?<')
+        transport.route(f"{SERIES_URL}/episodes", html)
+
+        with pytest.raises(IncompleteEpisodeListError, match="invalid_rows"):
+            run(options(url=None, resume=True, download=download), engine, cli_paths)
+
+        self._assert_nothing_happened(site, history, actions, watched=4.0, downloaded=frozenset({1.0, 2.0, 3.0, 4.0}))
+        assert console.of("info") == ["Pobieram listę odcinków: Fate"]
+        assert console.of("warn") == []
 
     def test_complete_listing_still_plays(self, engine, actions, cli_paths):
         run(options(), engine, cli_paths)
