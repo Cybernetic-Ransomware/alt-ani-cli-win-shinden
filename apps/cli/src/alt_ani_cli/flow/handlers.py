@@ -16,7 +16,7 @@ from pathlib import Path
 
 from alt_ani_cli import __version__, playback
 from alt_ani_cli.args import CliOptions
-from alt_ani_cli.content import CONTENT, error_text, search_incomplete_text
+from alt_ani_cli.content import CONTENT, episodes_incomplete_text, error_text, search_incomplete_text
 from alt_ani_cli.flow.state import _VIRTUAL_SCREENS, BACK, FlowState, Screen, ScreenResult, _BackSentinel
 from alt_ani_cli.paths import CliPaths
 from alt_ani_cli.player import runner as player_runner
@@ -330,7 +330,7 @@ def handle_fetch_episodes(state: FlowState) -> ScreenResult:
         progress.error(_PROG["no_episodes"])
         return Screen.SERIES_PICK
     if not listing.complete:
-        progress.warn(_PROG["episodes_incomplete"].format(fetched=listing.pages_fetched, total=listing.pages_total))
+        progress.warn(episodes_incomplete_text(listing))
     return Screen.EPISODES_PICK
 
 

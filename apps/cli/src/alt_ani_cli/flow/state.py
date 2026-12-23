@@ -76,7 +76,7 @@ class FlowState:
 
     # episodes
     episodes: list[EpisodeRow] = field(default_factory=list)
-    # False when pagination stopped early — the oldest episodes are missing, so nothing may be auto-selected
+    # False when episodes may be missing anywhere in the list, so nothing may be auto-selected
     episodes_complete: bool = True
     targets: list[EpisodeRow] = field(default_factory=list)
     ep_idx: int = 0

@@ -95,6 +95,10 @@ policy?, rank_by_health?, force_fresh?, quality?}`, `probe_hosts {session_id, ca
 null), and `complete: false` (`page_limit`, `http_error`, `repeated_page`, `empty_page`) means `hits` is a prefix of
 the server order, never the whole result.
 
+`episodes` returns the usable rows even when `complete` is false. In particular, `invalid_rows` means the parser
+rejected one or more rows and gaps can occur anywhere. Allow manual selection and avoid automatic resume on
+incomplete lists. Entries explicitly marked unavailable by the site do not make a list incomplete.
+
 ### Preferences and network
 
 | method | request | response |

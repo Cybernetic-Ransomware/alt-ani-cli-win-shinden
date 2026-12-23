@@ -384,13 +384,40 @@ class TestListEpisodes:
         with pytest.raises(ParseError, match="all 28 expected records are invalid"):
             list_episodes(client_for({1: html}), _FRIEREN)
 
-    def test_partial_rows_logged_and_rest_returned(self, shinden_html, client_for, diag_events):
-        html = shinden_html("episodes_frieren.html").replace('ep-row__no">28<', 'ep-row__no">?<')
+    @pytest.mark.parametrize(
+        "old, new, missing, cause",
+        [
+            ('ep-row__no">15<', 'ep-row__no">?<', 15, "bad_number"),
+            ('ep-row__no">28<', 'ep-row__no">?<', 28, "bad_number"),
+            ('href="/episode/61064', 'href="/grupa/61064', 28, "bad_href"),
+            ('<a class="ep-row__link"', '<a class="ep-renamed"', 28, "no_link"),
+        ],
+    )
+    def test_rejected_row_makes_listing_incomplete(self, shinden_html, client_for, diag_events, old, new, missing, cause):
+        html = shinden_html("episodes_frieren.html").replace(old, new, 1)
         listing = list_episodes(client_for({1: html}), _FRIEREN)
-        assert len(listing.episodes) == 27
+        assert [ep.number for ep in listing.episodes] == [n for n in range(1, 29) if n != missing]
+        assert (listing.complete, listing.incomplete_reason) == (False, "invalid_rows")
         assert _events(diag_events, "shinden_parse_partial") == [
-            {"page": "episodes", "found": 28, "valid": 27, "invalid": "bad_number:1", "excluded": None}
+            {"page": "episodes", "found": 28, "valid": 27, "invalid": f"{cause}:1", "excluded": None}
         ]
+        assert _events(diag_events, "shinden_episodes_incomplete") == [
+            {"id": _FRIEREN.id, "fetched": 1, "total": 1, "reason": "invalid_rows"}
+        ]
+
+    def test_rejected_row_on_later_page_marks_whole_listing_incomplete(self, shinden_html, client_for):
+        p1 = _paged(_with_links(shinden_html("episodes_titles_p1.html")), total=200, last_page=2)
+        p2 = _paged(_with_links(shinden_html("episodes_titles_p2.html")), total=200, last_page=2)
+        listing = list_episodes(client_for({1: p1, 2: p2.replace('ep-row__no">1081<', 'ep-row__no">?<')}), _ONE_PIECE)
+        assert len(listing.episodes) == 199
+        assert listing.incomplete_reason == "invalid_rows"
+
+    def test_pagination_error_takes_precedence_over_rejected_row(self, shinden_html, client_for, fake_response):
+        p1 = _paged(_with_links(shinden_html("episodes_titles_p1.html")), total=200, last_page=2)
+        p1 = p1.replace('ep-row__no">1181<', 'ep-row__no">?<')
+        listing = list_episodes(client_for({1: p1, 2: lambda _url: fake_response("", status=503)}), _ONE_PIECE)
+        assert len(listing.episodes) == 99
+        assert listing.incomplete_reason == "http_error"
 
     def test_counter_mismatch_on_complete_listing_is_logged_only(self, shinden_html, client_for, diag_events):
         html = shinden_html("episodes_frieren.html").replace('ep-list__count">28', 'ep-list__count">29')
