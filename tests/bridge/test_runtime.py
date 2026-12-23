@@ -93,12 +93,12 @@ class TestShutdown:
         assert client.create(listener, storage={"kind": "fs", "root": str(tmp_path / "library")})["ok"]
         client.data("network_set", kind="cellular")
         assert entered.wait(5)
-        db = json.dumps({"db_path": str(tmp_path / "history.db"), "timeout_ms": 100})
-        closed = json.loads(client.bridge.call("runtime_close", db))["data"]
+        db = {"db_path": str(tmp_path / "history.db"), "timeout_ms": 100}
+        closed = json.loads(client.bridge.call("runtime_close", json.dumps(db)))["data"]
         assert (closed["ended"], closed["delivery_threads_alive"]) == (False, 1)
         assert pushes[0].thread.is_alive()
         release.set()
-        assert json.loads(client.bridge.call("runtime_close", db.replace("100", "5000")))["data"]["ended"]
+        assert json.loads(client.bridge.call("runtime_close", json.dumps({**db, "timeout_ms": 5000})))["data"]["ended"]
         assert not pushes[0].thread.is_alive()
 
     def test_push_thread_is_reported_when_stuck(self, v2):

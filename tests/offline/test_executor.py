@@ -229,11 +229,11 @@ class TestStopping:
     def test_close_keeps_a_network_wait(self, tmp_path):
         gate = GatedTransfer()
         queue, state, network, job = self._running(tmp_path, gate)
-        # on Wi-Fi a pass between the settled wait and the close would lift the wait again
+        # only a pass that already read the new network stops the job; a stale Wi-Fi pass would lift the wait
         network.set(NetworkKind.CELLULAR)
-        state.queue.hold(job.id, WaitReason.NETWORK)
+        wait_for(lambda: _job_state(state, job.id) is JobState.STOPPING)
         gate.io_done.set()
-        queue.close()
+        assert queue.close()
         settled = state.queue.get(job.id)
         assert (settled.state, settled.wait_reason) == (JobState.WAITING, WaitReason.NETWORK)
 
