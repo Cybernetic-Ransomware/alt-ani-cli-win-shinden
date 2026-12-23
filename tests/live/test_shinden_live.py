@@ -12,7 +12,15 @@ from alt_ani_core.shinden import api, episode, metadata, search, series, xhr
 from alt_ani_core.transport import clearance
 from alt_ani_core.transport.curl import CurlTransport
 
-from .support import EPISODE_SAMPLES, FRIEREN_ID, FRIEREN_SEQUEL_ID, Recorder, check_paragraph_breaks, hit_by_id
+from .support import (
+    EPISODE_SAMPLES,
+    FRIEREN_ID,
+    FRIEREN_SEQUEL_ID,
+    Recorder,
+    check_paragraph_breaks,
+    check_search_pagination,
+    hit_by_id,
+)
 
 FLARESOLVERR_URL = flaresolverr_url()
 
@@ -43,11 +51,8 @@ def listing(client, frieren_hit):
     return series.list_episodes(client, series.parse_series_url(frieren_hit.url))
 
 
-def test_search_follows_show_more_to_the_whole_result(client):
-    results = search.search_series(client, "one piece")
-    assert results.pages_fetched > 1, "expected 'one piece' to span more than one result page"
-    assert results.complete, results.incomplete_reason
-    assert len(results.hits) == results.total
+def test_search_follows_show_more_to_the_end_or_the_page_limit(client):
+    check_search_pagination(search.search_series(client, "one piece"))
 
 
 def test_search_hits_are_well_formed(frieren_hit):

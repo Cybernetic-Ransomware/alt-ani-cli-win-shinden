@@ -7,8 +7,8 @@ from dataclasses import dataclass
 
 from alt_ani_core.dom import parse as parse_html
 from alt_ani_core.dom import selectolax_backend, stdlib_backend
-from alt_ani_core.models import SeriesHit
-from alt_ani_core.shinden import episode, series
+from alt_ani_core.models import SearchResults, SeriesHit
+from alt_ani_core.shinden import episode, search, series
 from alt_ani_core.shinden.utils import ParseTally
 from alt_ani_core.transport.api import HttpStatusError
 
@@ -59,6 +59,21 @@ def hit_by_id(hits: Sequence[SeriesHit], series_id: str) -> SeriesHit:
     found = next((h for h in hits if h.id == series_id), None)
     assert found is not None, f"series {series_id} is missing from {len(hits)} search hits"
     return found
+
+
+def check_search_pagination(results: SearchResults) -> None:
+    ids = [hit.id for hit in results.hits]
+    state = f"{len(ids)} hits of {results.total}, pages={results.pages_fetched}, reason={results.incomplete_reason}"
+    assert 1 < results.pages_fetched <= search.MAX_SEARCH_PAGES, state
+    assert results.total is not None, state
+    assert ids and all(ids), state
+    assert len(set(ids)) == len(ids), f"repeated ids: {state}"
+    if results.complete:
+        assert len(ids) == results.total, state
+    else:
+        assert results.incomplete_reason == "page_limit", state
+        assert results.pages_fetched == search.MAX_SEARCH_PAGES, state
+        assert len(ids) < results.total, state
 
 
 @dataclass(frozen=True)

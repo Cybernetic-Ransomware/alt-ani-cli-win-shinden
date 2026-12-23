@@ -12,6 +12,7 @@ from live.support import (
     Recorder,
     catalogue_records,
     check_paragraph_breaks,
+    check_search_pagination,
     hit_by_id,
     parse_time_record,
     parse_times_ms,
@@ -21,10 +22,11 @@ from live.support import (
 
 from alt_ani_core import dom
 from alt_ani_core.dom import parse as parse_html
-from alt_ani_core.models import EpisodeRow
+from alt_ani_core.models import EpisodeRow, SearchResults, SeriesHit
 from alt_ani_core.shinden import search, xhr
 from alt_ani_core.shinden.metadata import _parse_description
 from alt_ani_core.shinden.utils import ParseTally
+from alt_ani_core.testing import RecordingCancel
 
 from .conftest import EPISODE_URL, TRAP_ID
 
@@ -223,6 +225,84 @@ class TestHitById:
     def test_missing_id_fails(self):
         with pytest.raises(AssertionError, match="series 1 is missing"):
             hit_by_id([], "1")
+
+
+def _results(*ids: str, total: int | None, pages: int = 2, reason: str | None = None) -> SearchResults:
+    hits = [SeriesHit(id=i, slug="x", title="X", url=f"https://shinden.pl/series/{i}-x", series_type="TV") for i in ids]
+    return SearchResults(hits=hits, total=total, pages_fetched=pages, incomplete_reason=reason)
+
+
+@pytest.mark.unit
+class TestCheckSearchPagination:
+    _MORE = '<a href="/series?search=one+piece&amp;page=3" data-sh-wiecej="">Pokaż więcej</a>'
+
+    @pytest.fixture
+    def searched(self, shinden_html, fake_response):
+        """A request for any page but the two stored ones is a KeyError."""
+
+        def _search(*, total: int = 85, more: str = "") -> SearchResults:
+            pages = {
+                "https://shinden.pl/series": shinden_html("search_mixed.html"),
+                "https://shinden.pl/series?search=one+piece&page=2": shinden_html("search_mixed_p2.html") + more,
+            }
+            requested = []
+
+            def get(url, params=None):
+                requested.append(url)
+                return fake_response(pages[url].replace("<b>85</b>", f"<b>{total}</b>"))
+
+            results = search.search_series(SimpleNamespace(get=get), "one piece", cancel=RecordingCancel())
+            assert requested == list(pages)
+            assert (len(results.hits), results.total) == (10, total)
+            return results
+
+        return _search
+
+    def test_natural_end_is_accepted(self, searched):
+        results = searched(total=10)
+        assert results.complete
+        check_search_pagination(results)
+
+    def test_page_limit_is_accepted_and_stays_incomplete(self, searched):
+        results = searched(more=self._MORE)
+        check_search_pagination(results)
+        assert (results.complete, results.incomplete_reason) == (False, "page_limit")
+
+    def test_lost_show_more_link_is_rejected(self, searched):
+        results = searched()
+        assert results.incomplete_reason == "count_mismatch"
+        with pytest.raises(AssertionError, match="count_mismatch"):
+            check_search_pagination(results)
+
+    @pytest.mark.parametrize(
+        "results",
+        [
+            pytest.param(_results("1", "2", total=None), id="end-no-counter"),
+            pytest.param(_results("1", "2", total=2, pages=1), id="end-single-page"),
+            pytest.param(_results("1", "2", total=1), id="end-counter-too-low"),
+            pytest.param(_results("1", "1", total=2), id="end-repeated-id"),
+            pytest.param(_results(total=0), id="end-no-hits"),
+            pytest.param(_results("1", "2", total=None, reason="page_limit"), id="limit-no-counter"),
+            pytest.param(_results("1", "2", total=9, pages=1, reason="page_limit"), id="limit-single-page"),
+            pytest.param(_results("1", "2", total=9, pages=3, reason="page_limit"), id="limit-exceeded"),
+            pytest.param(_results("1", "2", total=2, reason="page_limit"), id="limit-counter-equal"),
+            pytest.param(_results("1", "2", total=1, reason="page_limit"), id="limit-counter-too-low"),
+            pytest.param(_results("1", "1", total=9, reason="page_limit"), id="limit-repeated-id"),
+            pytest.param(_results("1", "", total=9, reason="page_limit"), id="limit-empty-id"),
+            pytest.param(_results(total=9, reason="page_limit"), id="limit-no-hits"),
+            pytest.param(_results("1", "2", total=9, reason="invalid_rows"), id="invalid-rows"),
+            pytest.param(_results("1", "2", total=9, reason="http_error"), id="http-error"),
+        ],
+    )
+    def test_anything_else_is_rejected(self, results):
+        with pytest.raises(AssertionError):
+            check_search_pagination(results)
+
+    def test_page_limit_must_match_the_configured_one(self, monkeypatch):
+        monkeypatch.setattr(search, "MAX_SEARCH_PAGES", 3)
+        check_search_pagination(_results("1", "2", total=2))
+        with pytest.raises(AssertionError):
+            check_search_pagination(_results("1", "2", total=9, reason="page_limit"))
 
 
 @pytest.mark.unit

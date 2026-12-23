@@ -131,6 +131,15 @@ class TestCatalogue:
         assert data == {"total": 85, "complete": False, "incomplete_reason": "access_blocked", "pages_fetched": 1}
         assert len([url for url in client.transport.urls if "/series" in url]) == 2
 
+    def test_episodes_with_a_conflicting_number_report_it_and_keep_the_rest(self, client):
+        html = (client.fixtures / "episodes_frieren.html").read_text(encoding="utf-8")
+        assert html.count('ep-row__no">15<') == 1
+        url = "https://shinden.pl/series/61064-sousou-no-frieren"
+        client.transport.route(f"{url}/episodes", html.replace('ep-row__no">15<', 'ep-row__no">14<'))
+        data = client.data("episodes", series={"id": "61064", "slug": "sousou-no-frieren", "title": "Frieren", "url": url})
+        assert [ep["number"] for ep in data["episodes"]] == [n for n in range(1, 29) if n not in (14, 15)]
+        assert (data["complete"], data["incomplete_reason"]) == (False, "invalid_rows")
+
     def test_network_failure_is_retryable(self, client):
         client.transport.route("https://shinden.pl/series", TransportTimeout())
         error = client.error("search", query="frieren")
