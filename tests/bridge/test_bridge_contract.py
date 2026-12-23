@@ -115,6 +115,22 @@ class TestCatalogue:
             "pages_fetched": 1,
         }
 
+    def test_search_with_a_lost_row_reports_it_and_keeps_the_schema(self, client):
+        html = (client.fixtures / SEARCH_HTML).read_text(encoding="utf-8")
+        client.transport.route("https://shinden.pl/series", html.replace('href="/series/61064-', 'href="/moved/61064-', 1))
+        data = client.data("search", query="frieren")
+        assert [hit["id"] for hit in data.pop("hits")] == ["68641", "66087", "72659"]
+        assert data == {"total": 4, "complete": False, "incomplete_reason": "invalid_rows", "pages_fetched": 1}
+
+    def test_search_blocked_on_a_later_page_keeps_the_first(self, client):
+        page1 = (client.fixtures / "search_mixed.html").read_text(encoding="utf-8")
+        client.transport.route("https://shinden.pl/series", page1)
+        client.transport.route(lambda request: "page=2" in request.url, FakeResponse(status_code=403))
+        data = client.data("search", query="one piece")
+        assert len(data.pop("hits")) == 6
+        assert data == {"total": 85, "complete": False, "incomplete_reason": "access_blocked", "pages_fetched": 1}
+        assert len([url for url in client.transport.urls if "/series" in url]) == 2
+
     def test_network_failure_is_retryable(self, client):
         client.transport.route("https://shinden.pl/series", TransportTimeout())
         error = client.error("search", query="frieren")

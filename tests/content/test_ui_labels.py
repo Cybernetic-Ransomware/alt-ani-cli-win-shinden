@@ -15,12 +15,12 @@ import pytest
 import yaml
 
 from alt_ani_cli import content, event_renderer
-from alt_ani_cli.content import CONTENT, EXCEPTIONS, EXCEPTIONS_PL, error_text, load_content
+from alt_ani_cli.content import CONTENT, EXCEPTIONS, EXCEPTIONS_PL, error_text, load_content, search_incomplete_text
 from alt_ani_cli.ui.menus import _player_label, _player_origin, _series_label, select_episodes, select_start_mode
 from alt_ani_core import events
 from alt_ani_core.errors import DownloadTargetError, ParseError, ShindenError
 from alt_ani_core.messages import MESSAGES, text
-from alt_ani_core.models import EpisodeRow, PlayerEntry, SeriesHit, SeriesMetadata
+from alt_ani_core.models import EpisodeRow, PlayerEntry, SearchResults, SeriesHit, SeriesMetadata
 
 _HIT = SeriesHit(
     id="234", slug="ikkitousen", title="Ikkitousen", url="https://shinden.pl/series/234-ikkitousen", series_type="TV"
@@ -37,6 +37,33 @@ class TestSeriesLabel:
         label = _series_label(_HIT, _META)
         assert _HIT.id in label
         assert _META.air_date in label
+
+
+@pytest.mark.unit
+class TestSearchIncompleteText:
+    _REASONS = CONTENT["progress"]["search_incomplete_reasons"]
+
+    def _text(self, reason: str, total: int | None = 85) -> str:
+        return search_incomplete_text(SearchResults(hits=[_HIT], total=total, incomplete_reason=reason))
+
+    def test_each_reason_has_its_own_text(self):
+        assert set(self._REASONS) == {
+            "page_limit", "http_error", "access_blocked", "parse_error", "empty_page", "repeated_page", "invalid_rows",
+            "count_mismatch", "unknown",
+        }  # fmt: skip
+        assert len({self._text(reason) for reason in self._REASONS}) == len(self._REASONS)
+
+    def test_only_the_page_limit_advises_a_narrower_query(self):
+        assert [reason for reason in self._REASONS if "zawęź" in self._text(reason)] == ["page_limit"]
+
+    def test_unknown_reason_is_neutral_and_shows_no_code(self):
+        assert self._text("brand_new") == self._text("unknown")
+
+    @pytest.mark.parametrize("total", [None, 1, 0], ids=["missing", "equal", "lower"])
+    def test_a_counter_that_explains_nothing_is_left_out(self, total):
+        text = self._text("invalid_rows", total)
+        assert "None" not in text
+        assert " z " not in text.split("—")[0]
 
 
 @pytest.mark.unit

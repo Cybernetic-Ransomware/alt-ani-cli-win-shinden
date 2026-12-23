@@ -6,7 +6,7 @@ import pytest
 
 from alt_ani_cli import __version__
 from alt_ani_cli.args import CliOptions
-from alt_ani_cli.content import CONTENT
+from alt_ani_cli.content import CONTENT, search_incomplete_text
 from alt_ani_cli.flow.handlers import HANDLERS, _prefetch_series_metadata, _sorted_by_date_desc
 from alt_ani_cli.flow.state import Screen, _BackSentinel
 from alt_ani_core.errors import ShindenError
@@ -286,15 +286,17 @@ class TestHandleSeriesPick:
             HANDLERS[Screen.SERIES_PICK](state)
         mock_warn.assert_not_called()
 
-    def test_incomplete_results_warn_with_shown_and_total(self):
-        state = self._state(total=150, pages_fetched=2, incomplete_reason="page_limit")
+    @pytest.mark.parametrize("reason", ["page_limit", "invalid_rows", "count_mismatch"])
+    def test_incomplete_results_warn_and_can_still_be_picked(self, reason):
+        results = {"total": 150, "pages_fetched": 2, "incomplete_reason": reason}
+        state = self._state(**results)
         with (
             patch("alt_ani_cli.flow.handlers._prefetch_series_metadata", return_value={}),
-            patch("alt_ani_cli.ui.menus.select_series_once", return_value=("back", None)),
+            patch("alt_ani_cli.ui.menus.select_series_once", return_value=("pick", SERIES_HIT)),
             patch("alt_ani_cli.ui.progress.warn") as mock_warn,
         ):
-            HANDLERS[Screen.SERIES_PICK](state)
-        mock_warn.assert_called_once_with(_PROG["search_incomplete"].format(shown=1, total=150))
+            assert HANDLERS[Screen.SERIES_PICK](state) is Screen.FETCH_EPISODES
+        mock_warn.assert_called_once_with(search_incomplete_text(SearchResults(hits=[SERIES_HIT], **results)))
 
     def test_pick_sets_ref_and_returns_fetch(self):
         hit = replace(SERIES_HIT, title="Fate/stay night")

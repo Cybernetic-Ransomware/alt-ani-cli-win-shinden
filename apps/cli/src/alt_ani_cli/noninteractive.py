@@ -4,7 +4,7 @@ import sys
 
 from alt_ani_cli import playback
 from alt_ani_cli.args import CliOptions, missing_input_error
-from alt_ani_cli.content import CONTENT, EXCEPTIONS, search_incomplete_text
+from alt_ani_cli.content import CONTENT, EXCEPTIONS, search_incomplete_reason, search_incomplete_text
 from alt_ani_cli.paths import CliPaths
 from alt_ani_cli.player import runner as player_runner
 from alt_ani_cli.ui import progress
@@ -16,6 +16,8 @@ from alt_ani_core.services.engine import Engine
 from alt_ani_core.shinden import episode as shinden_episode
 
 _PROG = CONTENT["progress"]
+# a hit may be missing anywhere, so neither "the first" nor "the N-th" result can be trusted
+_GAP_REASONS = ("invalid_rows", "count_mismatch")
 
 
 def _pick_series(options: CliOptions, engine: Engine) -> tuple[SeriesRef, float, frozenset[float]]:
@@ -40,6 +42,9 @@ def _pick_series(options: CliOptions, engine: Engine) -> tuple[SeriesRef, float,
     hits = results.hits
     if not hits:
         progress.error(_PROG["no_results"].format(query=repr(query)))
+        sys.exit(1)
+    if results.incomplete_reason in _GAP_REASONS:
+        progress.error(_PROG["search_unsafe_pick"].format(reason=search_incomplete_reason(results)))
         sys.exit(1)
     if not results.complete:
         progress.warn(search_incomplete_text(results))

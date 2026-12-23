@@ -92,8 +92,16 @@ policy?, rank_by_health?, force_fresh?, quality?}`, `probe_hosts {session_id, ca
 `history_record_watch {series, episode}`, `history_record_download {series, episode}`, `history_clear`.
 
 `search` answers `{hits[], total, complete, incomplete_reason, pages_fetched}`; `total` is the site's counter (or
-null), and `complete: false` (`page_limit`, `http_error`, `repeated_page`, `empty_page`) means `hits` is a prefix of
-the server order, never the whole result.
+null), and `hits` keep the server order. With `complete: false` they are the usable part of the result, not necessarily
+its beginning; `incomplete_reason` is one of:
+
+- `invalid_rows` — the parser lost one or more rows; `count_mismatch` — paging ended normally with fewer hits than
+  `total`. Gaps can occur anywhere, so a position in `hits` proves nothing: let the user pick, never pick automatically.
+- `page_limit`, `http_error`, `access_blocked`, `parse_error`, `empty_page`, `repeated_page` — reading stopped after
+  `pages_fetched` readable pages; no gap was detected in `hits`.
+
+`invalid_rows` outranks the others, which are then only logged. Treat an unknown reason as an incomplete result. A first
+page that cannot be read is an error, as is a result with rows but not one valid hit.
 
 `episodes` returns the usable rows even when `complete` is false. In particular, `invalid_rows` means the parser
 rejected one or more rows and gaps can occur anywhere. Allow manual selection and avoid automatic resume on

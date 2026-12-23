@@ -83,7 +83,7 @@ Run without arguments for an interactive wizard (search → select series → pi
 | `-D`, `--delete-history` | Clear watch and download history and exit |
 | `-e`, `--episode RANGE` | Episode number or range: `5`, `1-5`, `-1` (last), `"1 5 7"` (quote a list, or its numbers after the first are read as the query) |
 | `-q`, `--quality QUALITY` | Quality: `best`, `worst`, `1080p`, `720p` … (default: interactive menu; `best` with `-S` or when stdin is not a terminal) |
-| `-S`, `--select-nth N` | Auto-select N-th search result (1-based, skips menus) |
+| `-S`, `--select-nth N` | Auto-select N-th search result (1-based, skips menus); refused when results may be missing from the list |
 | `-v`, `--vlc` | Use VLC instead of mpv |
 | `--no-detach` | Run player in foreground (blocks terminal) |
 | `--debug` | Print stream URLs, do not launch player |
