@@ -116,6 +116,10 @@ def _collect_text(node: Node, paragraphs: list[list[str]]) -> None:
             paragraphs.append([])
         elif child.tag == "-text":
             paragraphs[-1].append(child.text_content or "")
+        elif child.tag == "p":
+            paragraphs.append([])
+            _collect_text(child, paragraphs)
+            paragraphs.append([])
         else:
             _collect_text(child, paragraphs)
 
