@@ -23,6 +23,12 @@ _P2_IDS = ["34583", "59385", "61035", "71511"]
 _NEXT_LINK = 'href="/series?search=one+piece&amp;page=2" data-sh-wiecej'
 _CHALLENGE = "<html><head><title>Just a moment...</title></head><body></body></html>"
 _ROW = 'class="sh-tagi-wynik"'
+_LI = f"<li {_ROW}>"
+_LOGIN = '<a class="sh-karta-lista" href="/main/login"'
+_NESTED = (
+    '<ul><li><a href="/series/99999-extra">Extra</a>'
+    '<span class="sh-tagi-nazwa">Extra</span><span class="sh-tagi-typ">Extra</span></li></ul>'
+)
 _BAD_LINKS = [
     pytest.param("data-sh-wiecej", id="no-href"),
     pytest.param('href="https://evil.example/series?page=2" data-sh-wiecej', id="other-host"),
@@ -53,6 +59,15 @@ def client_for(fake_response):
         return client
 
     return _make
+
+
+def _swap(html: str, old: str, new: str) -> str:
+    assert old in html
+    return html.replace(old, new, 1)
+
+
+def _rows(html: str) -> list[str]:
+    return re.findall(re.escape(_LI) + ".*?</li>", html, flags=re.DOTALL)
 
 
 def _with_more(html: str) -> str:
@@ -425,25 +440,70 @@ class TestSearchLostRows:
 
     def test_lost_first_occurrence_with_a_later_duplicate_is_a_lost_row(self, shinden_html, client_for):
         html = shinden_html("search_frieren.html")
-        first_row = html[html.index("<li " + _ROW) : html.index("</li>", html.index("<li " + _ROW)) + len("</li>")]
-        html = html.replace("</ol>", first_row + "</ol>", 1)
+        html = _swap(html, "</ol>", _rows(html)[0] + "</ol>")
         assert _state(search_series(client_for(html), "frieren")) == (4, True, None, 1)
 
-        results = search_series(client_for(html.replace(_ROW, 'class="sh-renamed"', 1)), "frieren")
+        results = search_series(client_for(_swap(html, _ROW, 'class="sh-renamed"')), "frieren")
         assert [h.id for h in results.hits] == ["68641", "66087", "72659", "61064"]
         assert _state(results) == (4, False, "invalid_rows", 1)
 
+    @pytest.mark.parametrize(
+        "rebuild",
+        [
+            pytest.param(lambda rows: _swap(rows[0], "</li>", f"<ul>{rows[3]}</ul></li>"), id="result-copy-after-links"),
+            pytest.param(lambda rows: _swap(rows[0], _LI, _LI + _NESTED), id="misleading-list-before-links"),
+            pytest.param(
+                lambda rows: (
+                    f"{_LI}<div>{_NESTED}<section>{rows[0].removeprefix(_LI).removesuffix('</li>')}</section></div></li>"
+                ),
+                id="plain-containers",
+            ),
+        ],
+    )
     @pytest.mark.parametrize("prepare", [lambda html: html, _without_counter], ids=["counter", "no-counter"])
-    def test_list_nested_in_a_row_is_not_a_result(self, shinden_html, client_for, diag_events, prepare):
-        nested = '<ul><li><a href="/series/99999-extra">Extra</a></li></ul>'
-        html = prepare(
-            shinden_html("search_frieren.html").replace("</li>\n    <li " + _ROW, nested + "</li>\n    <li " + _ROW, 1)
-        )
-        assert nested in html
-        results = search_series(client_for(html), "frieren")
-        assert [h.id for h in results.hits] == ["61064", "68641", "66087", "72659"]
+    def test_list_nested_in_a_row_changes_nothing(self, shinden_html, client_for, diag_events, prepare, rebuild):
+        original = shinden_html("search_frieren.html")
+        rows = _rows(original)
+        expected = _parse_results(original)
+        assert [h.id for h in expected] == ["61064", "68641", "66087", "72659"]
+
+        results = search_series(client_for(prepare(_swap(original, rows[0], rebuild(rows)))), "frieren")
+        assert results.hits == expected
         assert _state(results) == (4, True, None, 1)
         assert diag_events == []
+
+    def test_nested_link_never_replaces_the_broken_link_of_its_row(self, shinden_html, client_for, diag_events):
+        html = _break_href(shinden_html("search_frieren.html"), self._FRIEREN_HREFS[0])
+        results = search_series(client_for(_swap(html, _LI, _LI + _NESTED)), "frieren")
+        assert [h.id for h in results.hits] == ["68641", "66087", "72659"]
+        assert _state(results) == (3, False, "invalid_rows", 1)
+        assert _event(diag_events, "shinden_parse_partial")[0]["invalid"] == "bad_href:1"
+
+    @pytest.mark.parametrize(
+        ("prepare", "ids"),
+        [
+            pytest.param(lambda html, _row: _without_counter(html), ["68641", "66087", "72659"], id="no-counter"),
+            pytest.param(
+                lambda html, row: _swap(html, "</ol>", row + "</ol>"),
+                ["68641", "66087", "72659", "61064"],
+                id="later-duplicate",
+            ),
+            pytest.param(
+                lambda html, _row: _swap(html, _LOGIN, '<a href="/titles/99999-extra">x</a>' + _LOGIN),
+                ["68641", "66087", "72659"],
+                id="two-lost-links",
+            ),
+        ],
+    )
+    def test_helper_link_does_not_hide_a_lost_row(self, shinden_html, client_for, diag_events, prepare, ids):
+        html = shinden_html("search_frieren.html")
+        row = _rows(html)[0]
+        login = row[row.index(_LOGIN) : row.rindex("</li>")]
+        lost = _swap(_swap(row, login, ""), _LI, '<li class="sh-renamed">' + login)
+        results = search_series(client_for(prepare(_swap(html, row, lost), row)), "frieren")
+        assert [h.id for h in results.hits] == ids
+        assert _state(results) == (len(ids), False, "invalid_rows", 1)
+        assert _event(diag_events, "shinden_parse_partial")[0]["invalid"] == "unrecognised_row:1"
 
     def test_unrecognised_row_outranks_the_page_limit(self, shinden_html, client_for):
         page1 = shinden_html("search_mixed.html").replace(_ROW, 'class="sh-renamed"', 1)
@@ -455,7 +515,10 @@ class TestSearchLostRows:
         [
             pytest.param("<li>Reklama</li>", id="no-link"),
             pytest.param('<li><a href="/reklama">x</a></li>', id="other-link"),
-            pytest.param('<li><a href="/series/61064-sousou-no-frieren">x</a></li>', id="listed-series"),
+            pytest.param(
+                '<li><a href="/reklama">x</a><a href="/series/61064-sousou-no-frieren">x</a></li>', id="listed-series"
+            ),
+            pytest.param(f"<li>{_NESTED}</li>", id="nested-list"),
         ],
     )
     def test_list_item_that_loses_no_series_is_ignored(self, shinden_html, client_for, diag_events, extra):
@@ -502,18 +565,28 @@ class TestSearchLostRows:
 @pytest.mark.unit
 class TestSearchCounter:
     @pytest.mark.parametrize(
-        ("total", "reason"),
+        ("total", "reason", "mismatches"),
         [
-            pytest.param(5, "count_mismatch", id="one-missing"),
-            pytest.param(4, None, id="equal"),
-            pytest.param(2, None, id="lower"),
+            pytest.param(5, "count_mismatch", [(5, 4)], id="one-missing"),
+            pytest.param(4, None, [], id="equal"),
+            pytest.param(3, None, [(3, 4)], id="lower"),
         ],
     )
-    def test_counter_against_the_hits(self, shinden_html, client_for, diag_events, total, reason):
+    def test_counter_against_the_hits(self, shinden_html, client_for, diag_events, total, reason, mismatches):
         results = search_series(client_for(_with_total(shinden_html("search_frieren.html"), total)), "frieren")
         assert _state(results) == (4, reason is None, reason, 1)
         assert results.total == total
-        assert bool(_event(diag_events, "shinden_count_mismatch")) is (total != 4)
+        assert _event(diag_events, "shinden_count_mismatch") == [
+            {"page": "search", "counter": "total", "expected": expected, "actual": actual} for expected, actual in mismatches
+        ]
+
+    def test_only_a_repeated_mismatch_of_one_search_is_left_out(self, shinden_html, client_for, diag_events):
+        page1, page2 = (_with_total(shinden_html(name), 3) for name in ("search_frieren.html", "search_mixed_p2.html"))
+        client = client_for(_with_more(page1), {f"{SHINDEN_BASE}/series?search=one+piece&page=3": page2})
+        for _ in range(2):
+            assert _state(search_series(client, "frieren")) == (8, True, None, 2)
+        mismatches = [(e["expected"], e["actual"]) for e in _event(diag_events, "shinden_count_mismatch")]
+        assert mismatches == [(3, 4), (3, 8)] * 2
 
     def test_missing_counter_alone_is_no_fault(self, shinden_html, client_for, diag_events):
         results = search_series(client_for(_without_counter(shinden_html("search_frieren.html"))), "frieren")

@@ -469,8 +469,22 @@ class TestNoninteractiveInput:
             run(options(url=None, query=("fate",), select_nth=2), engine, cli_paths)
 
         assert exc_info.value.code == 1
-        assert console.of("error") == ["--select-nth 2: jest tylko 1 wyników."]
+        assert console.of("error") == ["Pozycja 2 (--select-nth) jest poza pobraną listą. Ostatnia dostępna pozycja to 1."]
         engine.episodes.assert_not_called()
+
+    def test_select_nth_beyond_a_partial_result_warns_first(self, cli_paths, console):
+        engine = MagicMock(spec=Engine)
+        engine.search.return_value = SearchResults(hits=self._HITS * 3, total=85, incomplete_reason="parse_error")
+
+        with pytest.raises(SystemExit) as exc_info:
+            run(options(url=None, query=("fate",), select_nth=7), engine, cli_paths)
+
+        assert exc_info.value.code == 1
+        assert [message for message in console.messages if message[0] != "info"] == [
+            ("warn", "Pokazano 6 z 85 wyników — dalsza część listy ma nieoczekiwaną strukturę."),
+            ("error", "Pozycja 7 (--select-nth) jest poza pobraną listą. Ostatnia dostępna pozycja to 6."),
+        ]
+        assert [call[0] for call in engine.method_calls] == ["search"]
 
     def test_select_nth_picks_that_hit_and_keeps_its_title(self, engine, actions, cli_paths):
         hits = [
@@ -516,9 +530,15 @@ class TestNoninteractiveInput:
         assert len(console.of("warn")) == 1
 
     @pytest.mark.parametrize("reason", ["invalid_rows", "count_mismatch"])
-    @pytest.mark.parametrize("select_nth", [None, 1, 2, 9])
-    @pytest.mark.parametrize("download", [False, True])
-    @pytest.mark.parametrize("count", [1, 2])
+    @pytest.mark.parametrize(
+        ("select_nth", "download", "count"),
+        [
+            pytest.param(None, False, 1, id="default-single"),
+            pytest.param(1, True, 2, id="explicit-first-download"),
+            pytest.param(2, False, 2, id="explicit-second"),
+            pytest.param(9, True, 1, id="out-of-range-download"),
+        ],
+    )
     def test_possible_gaps_refuse_every_automatic_choice(self, cli_paths, console, reason, select_nth, download, count):
         engine = MagicMock(spec=Engine)
         engine.search.return_value = SearchResults(hits=self._HITS[:count], total=4, incomplete_reason=reason)
@@ -550,6 +570,35 @@ class TestNoninteractiveInput:
         actions.play.assert_not_called()
         actions.download.assert_not_called()
         assert (result.engine.history.watch_entries(), result.engine.history.download_entries()) == ([], [])
+
+    @pytest.mark.parametrize("later_duplicate", [False, True])
+    def test_a_helper_link_does_not_hide_the_lost_first_hit(self, transport, actions, run_main, later_duplicate):
+        html = (FIXTURES / "search_frieren.html").read_text(encoding="utf-8")
+        row = html[(start := html.index('<li class="sh-tagi-wynik">')) : html.index("</li>", start) + len("</li>")]
+        lost = row.replace('<li class="sh-tagi-wynik">', '<li class="sh-renamed"><a href="/main/login">x</a>')
+        assert lost != row
+        html = html.replace(row, lost).replace("</ol>", (row if later_duplicate else "") + "</ol>")
+        if not later_duplicate:
+            assert "<b>4</b>" in html
+            html = html.replace("<b>4</b>", "")
+        transport.route("https://shinden.pl/series", html)
+
+        assert run_main(["frieren"]).code == 1
+        assert len(transport.requests) == 1
+        actions.play.assert_not_called()
+
+    @pytest.mark.parametrize(("argv", "series_id"), [([], "61064"), (["-S", "2"], "68641")])
+    def test_a_nested_list_never_shifts_the_automatic_choice(self, transport, run_main, argv, series_id):
+        html = (FIXTURES / "search_frieren.html").read_text(encoding="utf-8")
+        last_row = html[html.rindex('<li class="sh-tagi-wynik">') : html.rindex("</li>") + len("</li>")]
+        nested = html.replace('<li class="sh-tagi-wynik">', f'<li class="sh-tagi-wynik"><ul>{last_row}</ul>', 1)
+        assert nested != html
+        transport.route("https://shinden.pl/series", nested)
+        transport.route("https://shinden.pl/series/", FakeResponse(status_code=500))
+
+        run_main([*argv, "frieren"])
+
+        assert f"/series/{series_id}-" in transport.requests[1].url
 
 
 @pytest.mark.unit

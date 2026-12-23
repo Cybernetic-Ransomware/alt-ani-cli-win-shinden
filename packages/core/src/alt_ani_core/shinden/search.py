@@ -1,4 +1,5 @@
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
 
@@ -37,7 +38,8 @@ def search_series(client: HttpSession, query: str, *, cancel: CancelToken = NEVE
 
     tally = ParseTally(_PAGE)
     seen: set[str] = set()
-    first = _parse_page(resp.text, tally, seen, first=True)
+    mismatches: set[tuple[int, int]] = set()
+    first = _parse_page(resp.text, tally, seen, first=True, mismatches=mismatches)
     hits = list(first.hits)
     total = first.total
     next_href = first.next_href
@@ -55,7 +57,7 @@ def search_series(client: HttpSession, query: str, *, cancel: CancelToken = NEVE
         try:
             page_resp = client.get(next_url)
             page_resp.raise_for_status()
-            page = _parse_page(page_resp.text, tally, seen, first=False)
+            page = _parse_page(page_resp.text, tally, seen, first=False, mismatches=mismatches)
         except (TransportError, ParseError) as exc:
             stopped = _stop_reason(exc)
             break
@@ -75,7 +77,7 @@ def search_series(client: HttpSession, query: str, *, cancel: CancelToken = NEVE
     if stopped is not None:
         reasons.append(stopped)
     elif total is not None and len(hits) != total:
-        diagnostics.shinden_count_mismatch(_PAGE, "total", expected=total, actual=len(hits))
+        _report_mismatch(total, len(hits), mismatches)
         if len(hits) < total:
             reasons.append("count_mismatch")
     for reason in reasons:
@@ -88,6 +90,12 @@ def _stop_reason(exc: TransportError | ParseError) -> str:
     if isinstance(exc, AccessBlockedError) or (isinstance(exc, HttpStatusError) and exc.status == 403):
         return "access_blocked"
     return "parse_error" if isinstance(exc, ParseError) else "http_error"
+
+
+def _report_mismatch(total: int, actual: int, reported: set[tuple[int, int]]) -> None:
+    if (total, actual) not in reported:
+        reported.add((total, actual))
+        diagnostics.shinden_count_mismatch(_PAGE, "total", expected=total, actual=actual)
 
 
 def _total_count(tree: Document) -> int | None:
@@ -116,17 +124,32 @@ def _next_url(href: str) -> str | None:
     return url
 
 
-def _text(row: Node, selector: str) -> str:
-    node = row.css_first(selector)
+def _own_elements(row: Node) -> Iterator[Node]:
+    """Descendants in document order without nested lists, whose links and labels describe something else."""
+    for child in row.iter():
+        if child.tag not in ("ul", "ol"):
+            yield child
+            yield from _own_elements(child)
+
+
+def _has_class(node: Node, name: str) -> bool:
+    return name in (node.attributes.get("class") or "").split()
+
+
+def _text(row: Node, class_name: str) -> str:
+    node = next((n for n in _own_elements(row) if _has_class(n, class_name)), None)
     return " ".join(node.text().split()) if node else ""
 
 
-def _hit_match(row: Node) -> re.Match[str] | None:
-    link = row.css_first("a[href]")
-    return _HIT_HREF_RE.match(link.attributes.get("href") or "") if link else None
+def _link_matches(row: Node) -> list[re.Match[str] | None]:
+    return [
+        _HIT_HREF_RE.match(n.attributes["href"] or "") for n in _own_elements(row) if n.tag == "a" and "href" in n.attributes
+    ]
 
 
-def _parse_page(html: str, tally: ParseTally, seen: set[str], *, first: bool) -> _SearchPage:
+def _parse_page(
+    html: str, tally: ParseTally, seen: set[str], *, first: bool, mismatches: set[tuple[int, int]] | None = None
+) -> _SearchPage:
     """A page past the first may legitimately be empty while the counter stays positive (out-of-range page)."""
     tree = parse_html(html)
     _check_challenge(tree, _PAGE)
@@ -140,8 +163,9 @@ def _parse_page(html: str, tally: ParseTally, seen: set[str], *, first: bool) ->
             return empty
         raise drift(_PAGE, "results list ol.sh-tagi-wyniki not found")
 
-    rows = results_list.css("li.sh-tagi-wynik")
-    if not rows:
+    items = [item for item in results_list.iter() if item.tag == "li"]
+    n_rows = sum(_has_class(item, "sh-tagi-wynik") for item in items)
+    if not n_rows:
         if total == 0 or (empty_marker and (total is None or not first)):
             return empty
         detail = f"counter reports {total} results" if total else "result counter missing or unrecognised"
@@ -149,14 +173,14 @@ def _parse_page(html: str, tally: ParseTally, seen: set[str], *, first: bool) ->
 
     hits: list[SeriesHit] = []
     repeated = 0
-    top_level = {hash(item) for item in results_list.iter()}
-    for row in results_list.css("li"):
-        m = _hit_match(row)
-        if "sh-tagi-wynik" not in (row.attributes.get("class") or "").split():
+    for row in items:
+        links = _link_matches(row)
+        if not _has_class(row, "sh-tagi-wynik"):
             # a series first linked from an unknown list item is a lost hit, even if a later duplicate is readable
-            if hash(row) in top_level and m is not None and m.group(2) not in seen:
+            if any(m is not None and m.group(2) not in seen for m in links):
                 tally.reject("unrecognised_row")
             continue
+        m = links[0] if links else None
         if m is None:
             tally.reject("bad_href")
             continue
@@ -171,12 +195,12 @@ def _parse_page(html: str, tally: ParseTally, seen: set[str], *, first: bool) ->
             SeriesHit(
                 id=series_id,
                 slug=slug,
-                title=_text(row, ".sh-tagi-nazwa") or slug.replace("-", " ").title(),
+                title=_text(row, "sh-tagi-nazwa") or slug.replace("-", " ").title(),
                 url=f"{SHINDEN_BASE}/{kind}/{series_id}-{slug}",
-                series_type=_text(row, ".sh-tagi-typ"),
+                series_type=_text(row, "sh-tagi-typ"),
             )
         )
 
-    if total is not None and len(rows) > total:
-        diagnostics.shinden_count_mismatch(_PAGE, "total", expected=total, actual=len(rows))
-    return _SearchPage(hits=hits, rows=len(rows), repeated=repeated, total=total, next_href=_next_href(tree))
+    if total is not None and n_rows > total:
+        _report_mismatch(total, n_rows, set() if mismatches is None else mismatches)
+    return _SearchPage(hits=hits, rows=n_rows, repeated=repeated, total=total, next_href=_next_href(tree))

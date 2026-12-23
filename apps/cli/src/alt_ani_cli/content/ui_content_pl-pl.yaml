@@ -51,7 +51,7 @@ progress:
     count_mismatch: "liczba wyników nie zgadza się z licznikiem serwisu, na liście mogą być luki"
     unknown: "nie udało się ustalić, czego brakuje"
   search_unsafe_pick: "Nie wybieram serii automatycznie: {reason}, więc numery wyników mogą być przesunięte. Wybierz serię ręcznie w trybie interaktywnym (bez --select-nth) albo podaj jej URL przez --url."
-  select_nth_invalid: "--select-nth {n}: jest tylko {count} wyników."
+  select_nth_invalid: "Pozycja {n} (--select-nth) jest poza pobraną listą. Ostatnia dostępna pozycja to {count}."
   fetching_episodes: "Pobieram listę odcinków: {title}"
   no_episodes: "Brak dostępnych odcinków."
   episodes_incomplete: "Lista odcinków jest niepełna: {reason} (pobrano {fetched}/{total} stron). Wybierz odcinek ręcznie."
