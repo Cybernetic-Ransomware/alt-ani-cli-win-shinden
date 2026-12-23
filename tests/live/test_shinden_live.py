@@ -52,7 +52,9 @@ def listing(client, frieren_hit):
 
 
 def test_search_follows_show_more_to_the_end_or_the_page_limit(client):
-    check_search_pagination(search.search_series(client, "one piece"))
+    recorder = Recorder(client)
+    results = search.search_series(recorder, "one piece")
+    check_search_pagination(results, "one piece", [answer.text for answer in recorder.answers.values()])
 
 
 def test_search_hits_are_well_formed(frieren_hit):
