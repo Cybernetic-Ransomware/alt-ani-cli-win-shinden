@@ -29,6 +29,8 @@ _NESTED = (
     '<ul><li><a href="/series/99999-extra">Extra</a>'
     '<span class="sh-tagi-nazwa">Extra</span><span class="sh-tagi-typ">Extra</span></li></ul>'
 )
+_MENU = '<menu><li><a href="/series/99999-extra">Extra</a></li></menu>'
+_BARE_LI = '<section><li><a href="/series/99999-extra">Extra</a><span class="sh-tagi-nazwa">Extra</span></li></section>'
 _BAD_LINKS = [
     pytest.param("data-sh-wiecej", id="no-href"),
     pytest.param('href="https://evil.example/series?page=2" data-sh-wiecej', id="other-host"),
@@ -68,6 +70,16 @@ def _swap(html: str, old: str, new: str) -> str:
 
 def _rows(html: str) -> list[str]:
     return re.findall(re.escape(_LI) + ".*?</li>", html, flags=re.DOTALL)
+
+
+def _wrap(row: str) -> str:
+    return f'<div class="featured">{row}</div>'
+
+
+def _wrap_rows(html: str) -> str:
+    for row in _rows(html):
+        html = _swap(html, row, _wrap(row))
+    return html
 
 
 def _with_more(html: str) -> str:
@@ -130,6 +142,21 @@ class TestParseResultsFixtures:
         titles = [h.title for h in _parse_results(shinden_html("search_frieren.html"))]
         assert "Sousou no Frieren: ●● no Mahou" in titles
         assert not any("#" in t or "Ocena" in t for t in titles)
+
+    @pytest.mark.parametrize(
+        ("name", "title"),
+        [
+            pytest.param("Sou<em>sou</em> no Frieren<ul><li>Bonus</li></ul>", "Sousou no Frieren", id="after"),
+            pytest.param("Sousou <menu><li>Bonus</li></menu>\n no  Frieren", "Sousou no Frieren", id="between"),
+            pytest.param("<ul><li>Bonus</li></ul>", "Sousou No Frieren", id="slug-fallback"),
+        ],
+    )
+    def test_text_of_a_nested_list_stays_out_of_the_labels(self, shinden_html, name, title):
+        html = shinden_html("search_frieren.html")
+        html = _swap(html, '<span class="sh-tagi-nazwa">Sousou no Frieren</span>', f'<div class="sh-tagi-nazwa">{name}</div>')
+        html = _swap(html, '<span class="sh-tagi-typ">TV</span>', '<div class="sh-tagi-typ">T<ol><li>Bonus</li></ol>V</div>')
+        hit = _parse_results(html)[0]
+        assert (hit.id, hit.title, hit.series_type) == ("61064", title, "TV")
 
     def test_titles_route_hits_kept_with_their_own_url(self, shinden_html):
         hits = _parse_results(shinden_html("search_mixed.html"))
@@ -452,6 +479,8 @@ class TestSearchLostRows:
         [
             pytest.param(lambda rows: _swap(rows[0], "</li>", f"<ul>{rows[3]}</ul></li>"), id="result-copy-after-links"),
             pytest.param(lambda rows: _swap(rows[0], _LI, _LI + _NESTED), id="misleading-list-before-links"),
+            pytest.param(lambda rows: _swap(rows[0], _LI, _LI + _MENU), id="menu-before-links"),
+            pytest.param(lambda rows: _swap(rows[0], _LI, _LI + _BARE_LI), id="bare-item-before-links"),
             pytest.param(
                 lambda rows: (
                     f"{_LI}<div>{_NESTED}<section>{rows[0].removeprefix(_LI).removesuffix('</li>')}</section></div></li>"
@@ -472,9 +501,10 @@ class TestSearchLostRows:
         assert _state(results) == (4, True, None, 1)
         assert diag_events == []
 
-    def test_nested_link_never_replaces_the_broken_link_of_its_row(self, shinden_html, client_for, diag_events):
+    @pytest.mark.parametrize("nested", [_NESTED, _MENU, _BARE_LI], ids=["ul", "menu", "bare-item"])
+    def test_nested_link_never_replaces_the_broken_link_of_its_row(self, shinden_html, client_for, diag_events, nested):
         html = _break_href(shinden_html("search_frieren.html"), self._FRIEREN_HREFS[0])
-        results = search_series(client_for(_swap(html, _LI, _LI + _NESTED)), "frieren")
+        results = search_series(client_for(_swap(html, _LI, _LI + nested)), "frieren")
         assert [h.id for h in results.hits] == ["68641", "66087", "72659"]
         assert _state(results) == (3, False, "invalid_rows", 1)
         assert _event(diag_events, "shinden_parse_partial")[0]["invalid"] == "bad_href:1"
@@ -505,6 +535,62 @@ class TestSearchLostRows:
         assert _state(results) == (len(ids), False, "invalid_rows", 1)
         assert _event(diag_events, "shinden_parse_partial")[0]["invalid"] == "unrecognised_row:1"
 
+    @pytest.mark.parametrize(
+        ("prepare", "ids"),
+        [
+            pytest.param(lambda html, _row: _without_counter(html), ["68641", "66087", "72659"], id="no-counter"),
+            pytest.param(
+                lambda html, row: _swap(html, "</ol>", row + "</ol>"),
+                ["68641", "66087", "72659", "61064"],
+                id="later-duplicate",
+            ),
+        ],
+    )
+    def test_wrapped_row_is_a_lost_row(self, shinden_html, client_for, diag_events, prepare, ids):
+        html = shinden_html("search_frieren.html")
+        row = _rows(html)[0]
+        results = search_series(client_for(prepare(_swap(html, row, _wrap(row)), row)), "frieren")
+        assert [h.id for h in results.hits] == ids
+        assert _state(results) == (len(ids), False, "invalid_rows", 1)
+        assert _event(diag_events, "shinden_parse_partial")[0]["invalid"] == "unrecognised_row:1"
+
+    @pytest.mark.parametrize(
+        ("page2", "state", "stop"),
+        [
+            pytest.param(_with_more, (9, False, "invalid_rows", 2), "page_limit", id="page_limit"),
+            pytest.param(_without_rows, (5, False, "invalid_rows", 1), "parse_error", id="parse_error"),
+        ],
+    )
+    def test_wrapped_row_outranks_the_stop_reason(self, shinden_html, client_for, diag_events, page2, state, stop):
+        html = shinden_html("search_mixed.html")
+        row = _rows(html)[0]
+        later = {_PAGE2_URL: page2(shinden_html("search_mixed_p2.html"))}
+        results = search_series(client_for(_swap(html, row, _wrap(row)), later), "one piece")
+        assert results.hits[0].id == "13184"
+        assert (_state(results), results.total) == (state, 85)
+        assert [e["reason"] for e in _event(diag_events, "shinden_search_incomplete")] == ["invalid_rows", stop]
+
+    @pytest.mark.parametrize(
+        "prepare",
+        [
+            pytest.param(lambda html: html, id="counter"),
+            pytest.param(lambda html: _with_total(html, 0), id="zero-counter"),
+            pytest.param(lambda html: _without_counter(html).replace("</ol>", "</ol>" + _EMPTY_MARKER), id="empty-marker"),
+            pytest.param(lambda html: _break_all_hrefs(_with_total(html, 0)), id="zero-counter-broken-links"),
+        ],
+    )
+    def test_only_wrapped_rows_are_no_empty_result(self, shinden_html, client_for, prepare):
+        html = _wrap_rows(prepare(shinden_html("search_frieren.html")))
+        with pytest.raises(ParseError, match="search"):
+            search_series(client_for(html), "frieren")
+
+    @pytest.mark.parametrize("wrapped_page", [1, 2])
+    def test_page_of_only_wrapped_rows_beside_a_good_one(self, shinden_html, client_for, wrapped_page):
+        pages = [shinden_html("search_mixed.html"), shinden_html("search_mixed_p2.html")]
+        pages[wrapped_page - 1] = _wrap_rows(pages[wrapped_page - 1])
+        results = search_series(client_for(pages[0], {_PAGE2_URL: pages[1]}), "one piece")
+        assert _state(results) == ({1: 4, 2: 6}[wrapped_page], False, "invalid_rows", 2)
+
     def test_unrecognised_row_outranks_the_page_limit(self, shinden_html, client_for):
         page1 = shinden_html("search_mixed.html").replace(_ROW, 'class="sh-renamed"', 1)
         later = {_PAGE2_URL: _with_more(shinden_html("search_mixed_p2.html"))}
@@ -519,6 +605,10 @@ class TestSearchLostRows:
                 '<li><a href="/reklama">x</a><a href="/series/61064-sousou-no-frieren">x</a></li>', id="listed-series"
             ),
             pytest.param(f"<li>{_NESTED}</li>", id="nested-list"),
+            pytest.param(f"<li>{_MENU}</li>", id="nested-menu"),
+            pytest.param(_wrap(f'{_LI}<a href="/reklama">x</a></li>'), id="wrapped-other-link"),
+            pytest.param(_wrap(f'{_LI}<a href="/series/61064-sousou-no-frieren">x</a></li>'), id="wrapped-listed-series"),
+            pytest.param(_wrap(f'<ul>{_LI}<a href="/series/99999-extra">x</a></li></ul>'), id="wrapped-nested-list"),
         ],
     )
     def test_list_item_that_loses_no_series_is_ignored(self, shinden_html, client_for, diag_events, extra):

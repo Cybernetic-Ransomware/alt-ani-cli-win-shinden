@@ -572,10 +572,23 @@ class TestNoninteractiveInput:
         assert (result.engine.history.watch_entries(), result.engine.history.download_entries()) == ([], [])
 
     @pytest.mark.parametrize("later_duplicate", [False, True])
-    def test_a_helper_link_does_not_hide_the_lost_first_hit(self, transport, actions, run_main, later_duplicate):
+    @pytest.mark.parametrize(
+        ("old", "new", "end"),
+        [
+            pytest.param(
+                '<li class="sh-tagi-wynik">', '<li class="sh-renamed"><a href="/main/login">x</a>', "", id="helper-link"
+            ),
+            pytest.param(
+                '<li class="sh-tagi-wynik">', '<div class="featured"><li class="sh-tagi-wynik">', "</div>", id="wrapped"
+            ),
+        ],
+    )
+    def test_a_disguised_lost_first_hit_never_starts_the_sequel(
+        self, transport, actions, run_main, later_duplicate, old, new, end
+    ):
         html = (FIXTURES / "search_frieren.html").read_text(encoding="utf-8")
         row = html[(start := html.index('<li class="sh-tagi-wynik">')) : html.index("</li>", start) + len("</li>")]
-        lost = row.replace('<li class="sh-tagi-wynik">', '<li class="sh-renamed"><a href="/main/login">x</a>')
+        lost = row.replace(old, new) + end
         assert lost != row
         html = html.replace(row, lost).replace("</ol>", (row if later_duplicate else "") + "</ol>")
         if not later_duplicate:
@@ -583,15 +596,21 @@ class TestNoninteractiveInput:
             html = html.replace("<b>4</b>", "")
         transport.route("https://shinden.pl/series", html)
 
-        assert run_main(["frieren"]).code == 1
+        result = run_main(["frieren"])
+
+        assert result.code == 1
         assert len(transport.requests) == 1
         actions.play.assert_not_called()
+        actions.download.assert_not_called()
+        assert (result.engine.history.watch_entries(), result.engine.history.download_entries()) == ([], [])
 
     @pytest.mark.parametrize(("argv", "series_id"), [([], "61064"), (["-S", "2"], "68641")])
-    def test_a_nested_list_never_shifts_the_automatic_choice(self, transport, run_main, argv, series_id):
+    @pytest.mark.parametrize("menu", [False, True], ids=["result-copy", "menu"])
+    def test_a_nested_list_never_shifts_the_automatic_choice(self, transport, run_main, argv, series_id, menu):
         html = (FIXTURES / "search_frieren.html").read_text(encoding="utf-8")
         last_row = html[html.rindex('<li class="sh-tagi-wynik">') : html.rindex("</li>") + len("</li>")]
-        nested = html.replace('<li class="sh-tagi-wynik">', f'<li class="sh-tagi-wynik"><ul>{last_row}</ul>', 1)
+        extra = '<menu><li><a href="/series/99999-extra">Extra</a></li></menu>' if menu else f"<ul>{last_row}</ul>"
+        nested = html.replace('<li class="sh-tagi-wynik">', f'<li class="sh-tagi-wynik">{extra}', 1)
         assert nested != html
         transport.route("https://shinden.pl/series", nested)
         transport.route("https://shinden.pl/series/", FakeResponse(status_code=500))

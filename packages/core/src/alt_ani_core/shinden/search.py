@@ -16,6 +16,8 @@ from alt_ani_core.transport.api import HttpSession, HttpStatusError, TransportEr
 # /titles/ is the route for titles without online episodes; /series/ 404s for them.
 _HIT_HREF_RE = re.compile(r"^(?:https?://shinden\.pl)?/(series|titles)/(\d+)-([^/?#\s]+)")
 _PAGE = "search"
+_ROW_CLASS = "sh-tagi-wynik"
+_NESTED_LIST_TAGS = frozenset({"ul", "ol", "menu", "li"})
 # Shinden serves 48 hits per page; two pages keep the CLI's per-hit metadata prefetch under 100 requests.
 MAX_SEARCH_PAGES = 2
 _PAGE_DELAY_SEC = 0.5
@@ -124,12 +126,12 @@ def _next_url(href: str) -> str | None:
     return url
 
 
-def _own_elements(row: Node) -> Iterator[Node]:
-    """Descendants in document order without nested lists, whose links and labels describe something else."""
-    for child in row.iter():
-        if child.tag not in ("ul", "ol"):
-            yield child
-            yield from _own_elements(child)
+def _own_nodes(parent: Node) -> Iterator[Node]:
+    """Descendants in document order; nested lists are yielded but not entered, as they describe something else."""
+    for child in parent.iter(include_text=True):
+        yield child
+        if child.tag not in _NESTED_LIST_TAGS:
+            yield from _own_nodes(child)
 
 
 def _has_class(node: Node, name: str) -> bool:
@@ -137,14 +139,21 @@ def _has_class(node: Node, name: str) -> bool:
 
 
 def _text(row: Node, class_name: str) -> str:
-    node = next((n for n in _own_elements(row) if _has_class(n, class_name)), None)
-    return " ".join(node.text().split()) if node else ""
+    label = next((n for n in _own_nodes(row) if n.tag not in _NESTED_LIST_TAGS and _has_class(n, class_name)), None)
+    return " ".join("".join(n.text_content or "" for n in _own_nodes(label)).split()) if label else ""
 
 
 def _link_matches(row: Node) -> list[re.Match[str] | None]:
-    return [
-        _HIT_HREF_RE.match(n.attributes["href"] or "") for n in _own_elements(row) if n.tag == "a" and "href" in n.attributes
-    ]
+    return [_HIT_HREF_RE.match(n.attributes["href"] or "") for n in _own_nodes(row) if n.tag == "a" and "href" in n.attributes]
+
+
+def _list_items(results_list: Node) -> Iterator[tuple[Node, bool]]:
+    """Items in document order; only a direct result row is recognised, one wrapped in a container can just be lost."""
+    for child in results_list.iter():
+        if child.tag == "li":
+            yield child, _has_class(child, _ROW_CLASS)
+        elif child.tag not in _NESTED_LIST_TAGS:
+            yield from ((n, False) for n in _own_nodes(child) if n.tag == "li" and _has_class(n, _ROW_CLASS))
 
 
 def _parse_page(
@@ -163,9 +172,9 @@ def _parse_page(
             return empty
         raise drift(_PAGE, "results list ol.sh-tagi-wyniki not found")
 
-    items = [item for item in results_list.iter() if item.tag == "li"]
-    n_rows = sum(_has_class(item, "sh-tagi-wynik") for item in items)
-    if not n_rows:
+    items = list(_list_items(results_list))
+    n_rows = sum(recognised for _item, recognised in items)
+    if not any(_has_class(item, _ROW_CLASS) for item, _recognised in items):
         if total == 0 or (empty_marker and (total is None or not first)):
             return empty
         detail = f"counter reports {total} results" if total else "result counter missing or unrecognised"
@@ -173,12 +182,14 @@ def _parse_page(
 
     hits: list[SeriesHit] = []
     repeated = 0
-    for row in items:
+    lost = 0
+    for row, recognised in items:
         links = _link_matches(row)
-        if not _has_class(row, "sh-tagi-wynik"):
+        if not recognised:
             # a series first linked from an unknown list item is a lost hit, even if a later duplicate is readable
             if any(m is not None and m.group(2) not in seen for m in links):
                 tally.reject("unrecognised_row")
+                lost += 1
             continue
         m = links[0] if links else None
         if m is None:
@@ -201,6 +212,8 @@ def _parse_page(
             )
         )
 
+    if not n_rows and not lost:
+        raise drift(_PAGE, "every row is wrapped in an unknown container")
     if total is not None and n_rows > total:
         _report_mismatch(total, n_rows, set() if mismatches is None else mismatches)
-    return _SearchPage(hits=hits, rows=n_rows, repeated=repeated, total=total, next_href=_next_href(tree))
+    return _SearchPage(hits=hits, rows=n_rows + lost, repeated=repeated, total=total, next_href=_next_href(tree))
