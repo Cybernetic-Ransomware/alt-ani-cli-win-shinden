@@ -1,5 +1,6 @@
 """Request-free parts of the live checks, so tests/shinden can verify them offline."""
 
+import statistics
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -7,7 +8,7 @@ from dataclasses import dataclass
 from alt_ani_core.dom import parse as parse_html
 from alt_ani_core.dom import selectolax_backend, stdlib_backend
 from alt_ani_core.models import SeriesHit
-from alt_ani_core.shinden import series
+from alt_ani_core.shinden import episode, series
 from alt_ani_core.shinden.utils import ParseTally
 from alt_ani_core.transport.api import HttpStatusError
 
@@ -18,6 +19,7 @@ FRIEREN_SEQUEL_ID = "68641"
 # "one piece" itself has no online episodes, so its sample is the Fan Letter special
 EPISODE_SAMPLES = {"frieren": FRIEREN_ID, "one piece": "68742", "spy x family": "67898"}
 LONG_CATALOGUE_URL = "https://shinden.pl/titles/12-one-piece"
+AUDIT_PROPERTY = "live_audit"
 
 
 @dataclass(frozen=True)
@@ -59,14 +61,19 @@ def hit_by_id(hits: Sequence[SeriesHit], series_id: str) -> SeriesHit:
     return found
 
 
-def read_full_pages(pages: Sequence[str]) -> list[series._EpisodePage]:
+@dataclass(frozen=True)
+class FullPage(series._EpisodePage):
+    unavailable: int
+
+
+def read_full_pages(pages: Sequence[str]) -> list[FullPage]:
     """Raw rows only: a long catalogue may have no playable episode at all."""
     parsed = []
     seen: set[str] = set()
     for number, html in enumerate(pages, start=1):
         tally = ParseTally("episodes")
         page = series._parse_page(html, tally)
-        parsed.append(page)
+        parsed.append(FullPage(**vars(page), unavailable=tally.excluded["unavailable"]))
         keys = set(page.row_keys)
         assert not tally.invalid, f"page {number} has unreadable rows: {dict(tally.invalid)}"
         assert len(page.row_keys) == series.EPISODES_PER_PAGE, f"page {number} has {len(page.row_keys)} rows"
@@ -86,6 +93,54 @@ def parse_times_ms(pages: Sequence[str], runs: int) -> list[float]:
             series._parse_page(html, tally)
             times.append((time.perf_counter() - start) * 1000)
     return times
+
+
+def report(request, record: dict) -> None:
+    # the record_property fixture would warn about the junit_family that `just test-live` runs with
+    request.node.user_properties.append((AUDIT_PROPERTY, record))
+
+
+def parse_time_record(backend: str, pages: Sequence[str]) -> dict:
+    """Times whatever parser is active; the caller switches it to the named backend first."""
+    return {
+        "kind": "parse_time",
+        "backend": backend,
+        "rows": [len(page.row_keys) for page in read_full_pages(pages)],
+        "bytes_max": max(len(html.encode()) for html in pages),
+        "p95_ms": statistics.quantiles(parse_times_ms(pages, runs=5), n=20)[-1],
+    }
+
+
+def catalogue_records(pages: Sequence[FullPage]) -> list[dict]:
+    series_id = series.parse_series_url(LONG_CATALOGUE_URL).id
+    return [
+        {
+            "kind": "catalogue_page",
+            "series_id": series_id,
+            "page": number,
+            "rows": len(page.row_keys),
+            "playable": len(page.rows),
+            "unavailable": page.unavailable,
+        }
+        for number, page in enumerate(pages, start=1)
+    ]
+
+
+def series_record(parsed: dict) -> dict:
+    found, listing = parsed["search"], parsed["listing"]
+    # an unexpected URL shape must not fail the test just for reporting
+    path = episode.episode_path(listing.episodes[-1].url)
+    return {
+        "kind": "series",
+        "series_id": listing.ref.id,
+        "hits": len(found.hits),
+        "total": found.total,
+        "pages_fetched": found.pages_fetched,
+        "complete": found.complete,
+        "incomplete_reason": found.incomplete_reason,
+        "episode_id": path.rsplit("/", 1)[1] if path else None,
+        "sources": len(parsed["players"]),
+    }
 
 
 def _squeeze(text: str) -> str:

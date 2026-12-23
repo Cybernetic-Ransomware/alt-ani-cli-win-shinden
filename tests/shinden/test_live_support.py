@@ -1,23 +1,78 @@
+import re
+from dataclasses import replace
+from types import SimpleNamespace
+
 import pytest
+from live import support
+from live import test_dom_backends_live as dom_live
 from live.support import (
+    AUDIT_PROPERTY,
     BACKENDS,
     EPISODE_SAMPLES,
+    Recorder,
+    catalogue_records,
     check_paragraph_breaks,
     hit_by_id,
+    parse_time_record,
     parse_times_ms,
     read_full_pages,
+    series_record,
 )
 
 from alt_ani_core import dom
 from alt_ani_core.dom import parse as parse_html
-from alt_ani_core.shinden import search
+from alt_ani_core.models import EpisodeRow
+from alt_ani_core.shinden import search, xhr
 from alt_ani_core.shinden.metadata import _parse_description
 from alt_ani_core.shinden.utils import ParseTally
+
+from .conftest import EPISODE_URL, TRAP_ID
 
 
 @pytest.fixture
 def catalogue(shinden_html):
     return [shinden_html("episodes_titles_p1.html"), shinden_html("episodes_titles_p2.html")]
+
+
+def _make_playable(html: str, count: int) -> str:
+    row = '<li class="ep-row"><a class="ep-row__link" href="/episode/12-one-piece/view/{0}"><span class="ep-row__no">{0}</span></a></li>'
+    numbers = iter(range(1, count + 1))
+    changed, replaced = re.subn(
+        r'<li class="ep-row".*?</li>', lambda _: row.format(next(numbers)), html, count=count, flags=re.DOTALL
+    )
+    assert replaced == count
+    return changed
+
+
+class _CountingSession:
+    def __init__(self, shinden_html, fake_response) -> None:
+        self.requests: list[str] = []
+        self._answer = lambda name: fake_response(shinden_html(name))
+
+    def get(self, url, *, headers=None, params=None):
+        self.requests.append(url)
+        return self._answer(
+            {
+                "https://shinden.pl/series": "search_frieren.html",
+                "https://shinden.pl/series/61064-sousou-no-frieren": "series_frieren.html",
+                "https://shinden.pl/series/61064-sousou-no-frieren/episodes": "episodes_frieren.html",
+                "https://shinden.pl/episode/61064-sousou-no-frieren/view/227851": "episode_players.html",
+            }[url]
+        )
+
+
+def _request(user_properties: list) -> SimpleNamespace:
+    return SimpleNamespace(node=SimpleNamespace(user_properties=user_properties))
+
+
+@pytest.fixture
+def reported():
+    return []
+
+
+@pytest.fixture
+def session(shinden_html, fake_response):
+    return _CountingSession(shinden_html, fake_response)
 
 
 @pytest.mark.unit
@@ -52,6 +107,110 @@ class TestReadFullPages:
         times = parse_times_ms(catalogue, runs=2)
         assert len(times) == 4
         assert all(ms > 0 for ms in times)
+
+
+@pytest.mark.unit
+class TestCatalogueRecords:
+    def test_pages_without_playable_episodes(self, catalogue):
+        shared = {"kind": "catalogue_page", "series_id": "12", "rows": 100, "playable": 0, "unavailable": 100}
+        assert catalogue_records(read_full_pages(catalogue)) == [{**shared, "page": 1}, {**shared, "page": 2}]
+
+    def test_mixed_page_keeps_the_fields_apart(self, catalogue):
+        first, second = catalogue_records(read_full_pages([catalogue[0], _make_playable(catalogue[1], 3)]))
+        assert (first["rows"], first["playable"], first["unavailable"]) == (100, 0, 100)
+        assert (second["rows"], second["playable"], second["unavailable"]) == (100, 3, 97)
+
+
+@pytest.mark.unit
+class TestParseTimeRecord:
+    def test_p95_covers_five_runs_over_every_page(self, catalogue, monkeypatch):
+        asked = []
+
+        def fixed(pages, runs):
+            asked.append((pages, runs))
+            return [float(ms) for ms in range(1, 11)]
+
+        monkeypatch.setattr(support, "parse_times_ms", fixed)
+        record = parse_time_record("stdlib", catalogue)
+        assert asked == [(catalogue, 5)]
+        assert record == {
+            "kind": "parse_time",
+            "backend": "stdlib",
+            "rows": [100, 100],
+            "bytes_max": max(len(html.encode()) for html in catalogue),
+            "p95_ms": pytest.approx(10.45),
+        }
+
+
+@pytest.mark.unit
+class TestSeriesRecord:
+    @pytest.fixture
+    def parsed(self, session):
+        return dom_live._parse_everything(session, "frieren")
+
+    def test_counts_come_from_the_parsed_pages(self, parsed):
+        assert series_record(parsed) == {
+            "kind": "series",
+            "series_id": "61064",
+            "hits": 4,
+            "total": 4,
+            "pages_fetched": 1,
+            "complete": True,
+            "incomplete_reason": None,
+            "episode_id": "227851",
+            "sources": 9,
+        }
+
+    def test_honeypot_is_not_a_source(self, parsed, shinden_html):
+        listed = '"players": ['
+        html = shinden_html("episode_players.html")
+        assert html.count(listed) == 1
+        trapped = html.replace(listed, f'{listed}{{"online_id": "{TRAP_ID}"}}, ')
+        parsed["players"], _ = xhr.read_episode(trapped, EPISODE_URL, backend=xhr.BACKEND_NEW)
+        assert series_record(parsed)["sources"] == 9
+
+    @pytest.mark.parametrize("total", [None, 0, 85])
+    def test_hits_and_counter_are_separate(self, parsed, total):
+        parsed["search"] = replace(parsed["search"], total=total, pages_fetched=2, incomplete_reason="page_limit")
+        record = series_record(parsed)
+        assert (record["hits"], record["total"], record["pages_fetched"]) == (4, total, 2)
+        assert (record["complete"], record["incomplete_reason"]) == (False, "page_limit")
+
+    @pytest.mark.parametrize(
+        "url", ["https://shinden.pl/episode/61064-x/view/abc", "https://example.com/episode/61064-x/view/1"]
+    )
+    def test_unrecognised_episode_url_gives_no_id(self, parsed, url):
+        parsed["listing"] = replace(parsed["listing"], episodes=[EpisodeRow(1.0, "x", url)])
+        assert series_record(parsed)["episode_id"] is None
+
+
+@pytest.mark.unit
+class TestLiveTestsReportOnce:
+    """Runs the real live test functions on a stand-in session."""
+
+    def test_series(self, session, monkeypatch, reported):
+        recorder = Recorder(session)
+        dom_live._parse_everything(recorder, "frieren")
+        recorded_requests = list(session.requests)
+        dom_live.test_both_backends_give_the_same_dtos({"frieren": recorder}, "frieren", monkeypatch, _request(reported))
+        assert [(name, value["kind"]) for name, value in reported] == [(AUDIT_PROPERTY, "series")]
+        assert session.requests == recorded_requests
+        assert len(recorded_requests) == 4
+
+    def test_catalogue(self, catalogue, monkeypatch, reported):
+        dom_live.test_long_catalogue_pages_are_full_distinct_and_equal_on_both_backends(
+            catalogue, monkeypatch, _request(reported)
+        )
+        assert [(name, value["page"]) for name, value in reported] == [(AUDIT_PROPERTY, 1), (AUDIT_PROPERTY, 2)]
+
+    def test_parse_time_also_stays_on_stdout(self, catalogue, monkeypatch, reported, capsys):
+        monkeypatch.setattr(support, "parse_times_ms", lambda pages, runs: [2.0] * 10)
+        dom_live.test_episode_list_parse_time(catalogue, monkeypatch, _request(reported))
+        assert [(name, value["backend"]) for name, value in reported] == [(AUDIT_PROPERTY, name) for name in BACKENDS]
+        size = max(len(html.encode()) for html in catalogue)
+        assert capsys.readouterr().out.splitlines() == [
+            f"T3B_DESKTOP backend={name} rows=[100, 100] bytes_max={size} p95_ms=2.0" for name in BACKENDS
+        ]
 
 
 @pytest.mark.unit
