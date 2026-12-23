@@ -1,6 +1,7 @@
 """Unattended runs end to end: a real Engine on a fake shinden.pl, with only the extractor, player and downloader stubbed."""
 
 import json
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.parse import quote
 
@@ -19,6 +20,7 @@ from alt_ani_core.transport.api import NetworkError, TransportTimeout
 
 from .support import REF, SERIES_URL, TEST_TOKEN, episode, episodes_html, extracted_urls, options, player
 
+FIXTURES = Path(__file__).parent.parent / "fixtures" / "shinden"
 _EP1, _EP2 = episode(1), episode(2)
 _EPISODES = [episode(n) for n in (1, 2, 3, 4, 5)]
 _PLAYER_A = player("11", "PlayerA")
@@ -454,6 +456,11 @@ class TestNoninteractiveInput:
         assert console.of("error") == ["Brak wyników dla: 'fate zero'"]
         engine.episodes.assert_not_called()
 
+    _HITS = [
+        SeriesHit(id="1", slug="fate", title="Fate", url=SERIES_URL),
+        SeriesHit(id="2", slug="zero", title="Zero", url="https://shinden.pl/series/2-zero"),
+    ]
+
     def test_select_nth_beyond_the_results_exits(self, cli_paths, console):
         engine = MagicMock(spec=Engine)
         engine.search.return_value = SearchResults(hits=[SeriesHit(id="1", slug="fate", title="Fate", url=SERIES_URL)])
@@ -491,6 +498,58 @@ class TestNoninteractiveInput:
             run(options(url=None, query=("fate",)), engine, cli_paths)
 
         assert console.of("warn") == ["Pokazano 1 z 150 wyników — zawęź zapytanie, aby zobaczyć resztę."]
+
+    @pytest.mark.parametrize(
+        "reason", ["page_limit", "http_error", "access_blocked", "parse_error", "empty_page", "repeated_page"]
+    )
+    @pytest.mark.parametrize("select_nth", [None, 2])
+    def test_stopped_pagination_still_allows_the_choice(self, cli_paths, console, reason, select_nth):
+        engine = MagicMock(spec=Engine)
+        engine.search.return_value = SearchResults(hits=self._HITS, total=150, incomplete_reason=reason)
+        engine.episodes.side_effect = SystemExit(9)
+
+        with pytest.raises(SystemExit) as exc_info:
+            run(options(url=None, query=("fate",), select_nth=select_nth), engine, cli_paths)
+
+        assert exc_info.value.code == 9
+        engine.series_from_url.assert_called_once_with(self._HITS[(select_nth or 1) - 1].url)
+        assert len(console.of("warn")) == 1
+
+    @pytest.mark.parametrize("reason", ["invalid_rows", "count_mismatch"])
+    @pytest.mark.parametrize("select_nth", [None, 1, 2, 9])
+    @pytest.mark.parametrize("download", [False, True])
+    @pytest.mark.parametrize("count", [1, 2])
+    def test_possible_gaps_refuse_every_automatic_choice(self, cli_paths, console, reason, select_nth, download, count):
+        engine = MagicMock(spec=Engine)
+        engine.search.return_value = SearchResults(hits=self._HITS[:count], total=4, incomplete_reason=reason)
+
+        with pytest.raises(SystemExit) as exc_info:
+            run(options(url=None, query=("fate",), select_nth=select_nth, download=download), engine, cli_paths)
+
+        assert exc_info.value.code == 1
+        (message,) = console.of("error")
+        assert "--url" in message
+        assert [call[0] for call in engine.method_calls] == ["search"]
+
+    @pytest.mark.parametrize("argv", [[], ["-S", "1"], ["-d"]])
+    @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            pytest.param('href="/series/61064-', 'href="/moved/61064-', id="broken-href"),
+            pytest.param('class="sh-tagi-wynik"', 'class="sh-renamed"', id="renamed-row"),
+        ],
+    )
+    def test_a_lost_first_hit_never_starts_the_sequel(self, transport, actions, run_main, console, argv, old, new):
+        html = (FIXTURES / "search_frieren.html").read_text(encoding="utf-8")
+        transport.route("https://shinden.pl/series", html.replace(old, new, 1))
+
+        result = run_main([*argv, "frieren"])
+
+        assert result.code == 1
+        assert len(transport.requests) == 1
+        actions.play.assert_not_called()
+        actions.download.assert_not_called()
+        assert (result.engine.history.watch_entries(), result.engine.history.download_entries()) == ([], [])
 
 
 @pytest.mark.unit

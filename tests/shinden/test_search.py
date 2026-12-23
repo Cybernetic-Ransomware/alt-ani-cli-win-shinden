@@ -1,17 +1,18 @@
 """Tests for shinden/search.py against sanitised Shinden 2.5 search responses."""
 
+import re
 from unittest.mock import MagicMock
 
 import pytest
 
 from alt_ani_core.cancel import CancelToken
 from alt_ani_core.config import SHINDEN_BASE
-from alt_ani_core.errors import OperationCancelled, ParseError
+from alt_ani_core.errors import AccessBlockedError, OperationCancelled, ParseError
 from alt_ani_core.shinden import search
 from alt_ani_core.shinden.search import MAX_SEARCH_PAGES, _parse_page, search_series
 from alt_ani_core.shinden.utils import ParseTally
 from alt_ani_core.testing import RecordingCancel
-from alt_ani_core.transport.api import HttpStatusError
+from alt_ani_core.transport.api import HttpStatusError, TransportTimeout
 
 _FRIEREN_COUNTER = '<span class="sh-tagi-liczba"><b>4</b> anime</span>'
 _EMPTY_MARKER = '<div class="sh-szukaj-brak"><p>Nic nie pasuje.</p></div>'
@@ -19,6 +20,16 @@ _PAGE2_URL = f"{SHINDEN_BASE}/series?search=one+piece&page=2"
 _MORE = '<div class="sh-tagi-wiecej"><a class="sh-tagi-przycisk" href="/series?search=one+piece&amp;page=3" data-sh-wiecej="">Pokaż więcej</a></div>'
 _P1_IDS = ["12", "13184", "59184"]
 _P2_IDS = ["34583", "59385", "61035", "71511"]
+_NEXT_LINK = 'href="/series?search=one+piece&amp;page=2" data-sh-wiecej'
+_CHALLENGE = "<html><head><title>Just a moment...</title></head><body></body></html>"
+_ROW = 'class="sh-tagi-wynik"'
+_BAD_LINKS = [
+    pytest.param("data-sh-wiecej", id="no-href"),
+    pytest.param('href="https://evil.example/series?page=2" data-sh-wiecej', id="other-host"),
+    pytest.param('href="http://shinden.pl/series?page=2" data-sh-wiecej', id="other-scheme"),
+    pytest.param('href="/animelist?page=2" data-sh-wiecej', id="other-path"),
+    pytest.param('href="https://[shinden.pl/series?page=2" data-sh-wiecej', id="not-a-url"),
+]
 
 
 @pytest.fixture(autouse=True)
@@ -50,6 +61,30 @@ def _with_more(html: str) -> str:
 
 def _without_rows(html: str) -> str:
     return html.replace('class="sh-tagi-wynik"', 'class="sh-renamed-row"')
+
+
+def _with_total(html: str, total: int) -> str:
+    """The counter is swapped in memory; the one-piece fixtures keep the site's 85 for 6 + 4 stored rows."""
+    changed, count = re.subn(r"(?<=sh-tagi-liczba\"><b>)\d+", str(total), html)
+    assert count == 1
+    return changed
+
+
+def _without_counter(html: str) -> str:
+    return re.sub(r'<span class="sh-tagi-liczba">.*?</span>', "", html)
+
+
+def _break_href(html: str, href: str) -> str:
+    assert f'href="{href}"' in html
+    return html.replace(f'href="{href}"', 'href="/somewhere/else"', 1)
+
+
+def _break_all_hrefs(html: str) -> str:
+    return re.sub(r'(<li class="sh-tagi-wynik"><a href=")/', r"\1/moved/", html)
+
+
+def _state(results):
+    return len(results.hits), results.complete, results.incomplete_reason, results.pages_fetched
 
 
 def _event(events, name):
@@ -200,8 +235,9 @@ class TestSearchSeries:
 
 @pytest.mark.unit
 class TestSearchPagination:
-    def _two_pages(self, shinden_html):
-        return shinden_html("search_mixed.html"), {_PAGE2_URL: shinden_html("search_mixed_p2.html")}
+    def _two_pages(self, shinden_html, total: int = 85):
+        page1, page2 = (_with_total(shinden_html(name), total) for name in ("search_mixed.html", "search_mixed_p2.html"))
+        return page1, {_PAGE2_URL: page2}
 
     def test_max_pages_is_two(self):
         assert MAX_SEARCH_PAGES == 2
@@ -217,39 +253,40 @@ class TestSearchPagination:
         assert client.get.call_args_list[1].args == (_PAGE2_URL,)
 
     def test_missing_show_more_on_last_page_ends_complete(self, shinden_html, client_for, diag_events):
-        page1, later = self._two_pages(shinden_html)
-        results = search_series(client_for(page1, later), "one piece")
-        assert (results.complete, results.incomplete_reason, results.pages_fetched) == (True, None, 2)
-        assert _event(diag_events, "shinden_search_incomplete") == []
-
-    def test_counter_matching_hits_emits_no_diagnostics(self, shinden_html, client_for, diag_events):
-        page1, later = self._two_pages(shinden_html)
-        later = {url: html.replace("<b>85</b>", "<b>10</b>") for url, html in later.items()}
-        search_series(client_for(page1.replace("<b>85</b>", "<b>10</b>"), later), "one piece")
+        page1, later = self._two_pages(shinden_html, total=10)
+        client = client_for(page1, later)
+        results = search_series(client, "one piece")
+        assert _state(results) == (10, True, None, 2)
+        assert (results.total, client.get.call_count) == (10, 2)
         assert diag_events == []
 
-    def test_counter_short_of_hits_is_logged_but_complete(self, shinden_html, client_for, diag_events):
+    def test_no_show_more_with_a_higher_counter_is_a_count_mismatch(self, shinden_html, client_for, diag_events):
         page1, later = self._two_pages(shinden_html)
-        results = search_series(client_for(page1, later), "one piece")
-        assert results.complete
+        client = client_for(page1, later)
+        results = search_series(client, "one piece")
+        assert _state(results) == (10, False, "count_mismatch", 2)
+        assert client.get.call_count == 2
         assert _event(diag_events, "shinden_count_mismatch") == [
             {"page": "search", "counter": "total", "expected": 85, "actual": 10}
         ]
+        assert _event(diag_events, "shinden_search_incomplete") == [
+            {"fetched": 2, "hits": 10, "total": 85, "reason": "count_mismatch"}
+        ]
 
-    def test_positive_counter_without_show_more_does_not_fetch_more(self, shinden_html, client_for):
-        page1 = shinden_html("search_mixed.html").replace('data-sh-wiecej=""', "")
-        client = client_for(page1)
+    def test_lost_show_more_is_incomplete_and_never_guesses_the_next_page(self, shinden_html, client_for):
+        client = client_for(shinden_html("search_mixed.html").replace('data-sh-wiecej=""', ""))
         results = search_series(client, "one piece")
-        assert (results.complete, results.total, client.get.call_count) == (True, 85, 1)
+        assert _state(results) == (6, False, "count_mismatch", 1)
+        assert (results.total, client.get.call_count) == (85, 1)
 
     def test_duplicates_across_pages_are_dropped(self, shinden_html, client_for):
-        page1, later = self._two_pages(shinden_html)
+        page1, later = self._two_pages(shinden_html, total=9)
         later = {_PAGE2_URL: later[_PAGE2_URL].replace("/titles/34583-one-piece-cry-heart", "/titles/12-one-piece")}
         results = search_series(client_for(page1, later), "one piece")
         ids = [h.id for h in results.hits]
         assert ids.count("12") == 1
         assert "34583" not in ids
-        assert results.complete
+        assert _state(results) == (9, True, None, 2)
 
     def test_page_of_only_repeats_is_incomplete(self, shinden_html, client_for, diag_events):
         page1 = shinden_html("search_mixed.html")
@@ -271,10 +308,23 @@ class TestSearchPagination:
         with pytest.raises(ParseError, match="search"):
             search_series(client_for(empty), "one piece")
 
-    def test_later_page_without_list_or_marker_raises(self, shinden_html, client_for):
-        broken = shinden_html("search_mixed_p2.html").replace("sh-tagi-wyniki", "sh-renamed-list")
-        with pytest.raises(ParseError, match="search"):
-            search_series(client_for(shinden_html("search_mixed.html"), {_PAGE2_URL: broken}), "one piece")
+    @pytest.mark.parametrize(
+        "damage",
+        [
+            pytest.param(lambda html: html.replace("sh-tagi-wyniki", "sh-renamed-list"), id="no-list"),
+            pytest.param(_without_rows, id="no-rows"),
+        ],
+    )
+    def test_unreadable_later_page_keeps_earlier_hits(self, shinden_html, client_for, diag_events, damage):
+        broken = damage(shinden_html("search_mixed_p2.html"))
+        client = client_for(shinden_html("search_mixed.html"), {_PAGE2_URL: broken})
+        results = search_series(client, "one piece")
+        assert _state(results) == (6, False, "parse_error", 1)
+        assert [h.id for h in results.hits][:3] == _P1_IDS
+        assert client.get.call_count == 2
+        assert _event(diag_events, "shinden_search_incomplete") == [
+            {"fetched": 1, "hits": 6, "total": 85, "reason": "parse_error"}
+        ]
 
     def test_show_more_on_last_allowed_page_is_page_limit(self, shinden_html, client_for, diag_events):
         page1, later = self._two_pages(shinden_html)
@@ -288,18 +338,51 @@ class TestSearchPagination:
             {"fetched": 2, "hits": 10, "total": 85, "reason": "page_limit"}
         ]
 
-    def test_http_error_on_later_page_keeps_earlier_hits(self, shinden_html, client_for, fake_response):
-        later = {_PAGE2_URL: lambda _url: fake_response("", status=502)}
-        results = search_series(client_for(shinden_html("search_mixed.html"), later), "one piece")
-        assert (results.complete, results.incomplete_reason, results.pages_fetched) == (False, "http_error", 1)
+    @pytest.mark.parametrize(
+        ("status", "body", "reason"),
+        [
+            pytest.param(502, "", "http_error", id="502"),
+            pytest.param(403, "", "access_blocked", id="403"),
+            pytest.param(200, _CHALLENGE, "access_blocked", id="challenge-200"),
+        ],
+    )
+    def test_refused_later_page_keeps_earlier_hits(self, shinden_html, client_for, fake_response, status, body, reason):
+        client = client_for(shinden_html("search_mixed.html"), {_PAGE2_URL: lambda _url: fake_response(body, status=status)})
+        results = search_series(client, "one piece")
+        assert _state(results) == (6, False, reason, 1)
         assert [h.id for h in results.hits][:3] == _P1_IDS
+        assert client.get.call_count == 2
 
-    def test_show_more_link_off_site_raises(self, shinden_html, client_for):
-        page1 = shinden_html("search_mixed.html").replace(
-            'href="/series?search=one+piece&amp;page=2" data-sh-wiecej', 'href="https://evil.example/series" data-sh-wiecej'
-        )
-        with pytest.raises(ParseError, match="next-page link"):
-            search_series(client_for(page1), "one piece")
+    @pytest.mark.parametrize(
+        ("exc", "expected"),
+        [(TransportTimeout(), None), (RuntimeError("bug"), RuntimeError), (OperationCancelled(), OperationCancelled)],
+    )
+    def test_only_transport_failures_are_absorbed(self, shinden_html, client_for, exc, expected):
+        def _fail(_url):
+            raise exc
+
+        client = client_for(shinden_html("search_mixed.html"), {_PAGE2_URL: _fail})
+        if expected is None:
+            assert _state(search_series(client, "one piece")) == (6, False, "http_error", 1)
+        else:
+            with pytest.raises(expected):
+                search_series(client, "one piece")
+
+    @pytest.mark.parametrize("link", _BAD_LINKS)
+    def test_bad_show_more_link_keeps_the_page_and_is_not_followed(self, shinden_html, client_for, link):
+        client = client_for(shinden_html("search_mixed.html").replace(_NEXT_LINK, link))
+        results = search_series(client, "one piece")
+        assert _state(results) == (6, False, "parse_error", 1)
+        assert client.get.call_count == 1
+
+    @pytest.mark.parametrize("link", _BAD_LINKS)
+    def test_bad_show_more_link_on_the_second_page_keeps_both(self, shinden_html, client_for, link):
+        page1, later = self._two_pages(shinden_html)
+        more = f'<a {link}="">x</a>'
+        client = client_for(page1, {_PAGE2_URL: later[_PAGE2_URL].replace("</ol>", "</ol>" + more, 1)})
+        results = search_series(client, "one piece")
+        assert _state(results) == (10, False, "parse_error", 2)
+        assert client.get.call_count == 2
 
     def test_page_delay_goes_through_the_token(self, shinden_html, client_for):
         cancel = RecordingCancel()
@@ -313,3 +396,150 @@ class TestSearchPagination:
         with pytest.raises(OperationCancelled):
             search_series(client, "one piece", cancel=RecordingCancel(cancel_on_wait=1))
         assert client.get.call_count == 1
+
+
+@pytest.mark.unit
+class TestSearchLostRows:
+    _FRIEREN_HREFS = (
+        "/series/61064-sousou-no-frieren",
+        "/series/68641-sousou-no-frieren-2nd-season",
+        "/series/72659-sousou-no-frieren-ougonkyou-hen",
+    )
+
+    @pytest.mark.parametrize("href", _FRIEREN_HREFS, ids=["first", "middle", "last"])
+    def test_one_broken_row_makes_the_result_incomplete(self, shinden_html, client_for, diag_events, href):
+        results = search_series(client_for(_break_href(shinden_html("search_frieren.html"), href)), "frieren")
+        assert _state(results) == (3, False, "invalid_rows", 1)
+        assert _event(diag_events, "shinden_parse_partial") == [
+            {"page": "search", "found": 4, "valid": 3, "invalid": "bad_href:1", "excluded": None}
+        ]
+        assert [e["reason"] for e in _event(diag_events, "shinden_search_incomplete")] == ["invalid_rows", "count_mismatch"]
+
+    @pytest.mark.parametrize("prepare", [lambda html: html, _without_counter], ids=["counter", "no-counter"])
+    def test_series_link_in_an_unrecognised_row_is_a_lost_row(self, shinden_html, client_for, diag_events, prepare):
+        html = prepare(shinden_html("search_frieren.html").replace(_ROW, 'class="sh-renamed"', 1))
+        results = search_series(client_for(html), "frieren")
+        assert [h.id for h in results.hits] == ["68641", "66087", "72659"]
+        assert _state(results) == (3, False, "invalid_rows", 1)
+        assert _event(diag_events, "shinden_parse_partial")[0]["invalid"] == "unrecognised_row:1"
+
+    def test_lost_first_occurrence_with_a_later_duplicate_is_a_lost_row(self, shinden_html, client_for):
+        html = shinden_html("search_frieren.html")
+        first_row = html[html.index("<li " + _ROW) : html.index("</li>", html.index("<li " + _ROW)) + len("</li>")]
+        html = html.replace("</ol>", first_row + "</ol>", 1)
+        assert _state(search_series(client_for(html), "frieren")) == (4, True, None, 1)
+
+        results = search_series(client_for(html.replace(_ROW, 'class="sh-renamed"', 1)), "frieren")
+        assert [h.id for h in results.hits] == ["68641", "66087", "72659", "61064"]
+        assert _state(results) == (4, False, "invalid_rows", 1)
+
+    @pytest.mark.parametrize("prepare", [lambda html: html, _without_counter], ids=["counter", "no-counter"])
+    def test_list_nested_in_a_row_is_not_a_result(self, shinden_html, client_for, diag_events, prepare):
+        nested = '<ul><li><a href="/series/99999-extra">Extra</a></li></ul>'
+        html = prepare(
+            shinden_html("search_frieren.html").replace("</li>\n    <li " + _ROW, nested + "</li>\n    <li " + _ROW, 1)
+        )
+        assert nested in html
+        results = search_series(client_for(html), "frieren")
+        assert [h.id for h in results.hits] == ["61064", "68641", "66087", "72659"]
+        assert _state(results) == (4, True, None, 1)
+        assert diag_events == []
+
+    def test_unrecognised_row_outranks_the_page_limit(self, shinden_html, client_for):
+        page1 = shinden_html("search_mixed.html").replace(_ROW, 'class="sh-renamed"', 1)
+        later = {_PAGE2_URL: _with_more(shinden_html("search_mixed_p2.html"))}
+        assert _state(search_series(client_for(page1, later), "one piece")) == (9, False, "invalid_rows", 2)
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            pytest.param("<li>Reklama</li>", id="no-link"),
+            pytest.param('<li><a href="/reklama">x</a></li>', id="other-link"),
+            pytest.param('<li><a href="/series/61064-sousou-no-frieren">x</a></li>', id="listed-series"),
+        ],
+    )
+    def test_list_item_that_loses_no_series_is_ignored(self, shinden_html, client_for, diag_events, extra):
+        html = shinden_html("search_frieren.html").replace("</ol>", extra + "</ol>", 1)
+        assert _state(search_series(client_for(html), "frieren")) == (4, True, None, 1)
+        assert diag_events == []
+
+    @pytest.mark.parametrize("broken_page", [1, 2])
+    def test_page_of_only_broken_rows_beside_a_good_one(self, shinden_html, client_for, broken_page):
+        pages = [shinden_html("search_mixed.html"), shinden_html("search_mixed_p2.html")]
+        pages[broken_page - 1] = _break_all_hrefs(pages[broken_page - 1])
+        results = search_series(client_for(pages[0], {_PAGE2_URL: pages[1]}), "one piece")
+        assert _state(results) == ({1: 4, 2: 6}[broken_page], False, "invalid_rows", 2)
+
+    @pytest.mark.parametrize(
+        ("page2", "stop"),
+        [
+            pytest.param(lambda html, _resp: _with_more(html), "page_limit", id="page_limit"),
+            pytest.param(lambda _html, resp: lambda _url: resp("", status=502), "http_error", id="http_error"),
+            pytest.param(lambda _html, _resp: _CHALLENGE, "access_blocked", id="access_blocked"),
+        ],
+    )
+    def test_broken_row_outranks_the_stop_reason_and_both_are_logged(
+        self, shinden_html, client_for, fake_response, diag_events, page2, stop
+    ):
+        page1 = _break_href(shinden_html("search_mixed.html"), "/titles/12-one-piece")
+        later = {_PAGE2_URL: page2(shinden_html("search_mixed_p2.html"), fake_response)}
+        results = search_series(client_for(page1, later), "one piece")
+        assert (results.complete, results.incomplete_reason) == (False, "invalid_rows")
+        assert [e["reason"] for e in _event(diag_events, "shinden_search_incomplete")] == ["invalid_rows", stop]
+
+    @pytest.mark.parametrize("later_is_broken_too", [True, False])
+    def test_no_valid_row_at_all_raises(self, shinden_html, client_for, fake_response, later_is_broken_too):
+        page2 = _break_all_hrefs(shinden_html("search_mixed_p2.html")) if later_is_broken_too else _CHALLENGE
+        client = client_for(_break_all_hrefs(shinden_html("search_mixed.html")), {_PAGE2_URL: page2})
+        with pytest.raises(ParseError, match="expected records are invalid"):
+            search_series(client, "one piece")
+
+    def test_first_page_challenge_still_raises(self, client_for):
+        with pytest.raises(AccessBlockedError):
+            search_series(client_for(_CHALLENGE), "frieren")
+
+
+@pytest.mark.unit
+class TestSearchCounter:
+    @pytest.mark.parametrize(
+        ("total", "reason"),
+        [
+            pytest.param(5, "count_mismatch", id="one-missing"),
+            pytest.param(4, None, id="equal"),
+            pytest.param(2, None, id="lower"),
+        ],
+    )
+    def test_counter_against_the_hits(self, shinden_html, client_for, diag_events, total, reason):
+        results = search_series(client_for(_with_total(shinden_html("search_frieren.html"), total)), "frieren")
+        assert _state(results) == (4, reason is None, reason, 1)
+        assert results.total == total
+        assert bool(_event(diag_events, "shinden_count_mismatch")) is (total != 4)
+
+    def test_missing_counter_alone_is_no_fault(self, shinden_html, client_for, diag_events):
+        results = search_series(client_for(_without_counter(shinden_html("search_frieren.html"))), "frieren")
+        assert _state(results) == (4, True, None, 1)
+        assert results.total is None
+        assert diag_events == []
+
+    @pytest.mark.parametrize(
+        ("first", "second", "total", "reason"),
+        [(10, 85, 10, None), (0, 85, 0, None), (None, 85, 85, "count_mismatch"), (None, None, None, None)],
+    )
+    def test_later_counter_only_replaces_a_missing_one(self, shinden_html, client_for, first, second, total, reason):
+        page1, page2 = (
+            _without_counter(shinden_html(name)) if counter is None else _with_total(shinden_html(name), counter)
+            for name, counter in (("search_mixed.html", first), ("search_mixed_p2.html", second))
+        )
+        results = search_series(client_for(page1, {_PAGE2_URL: page2}), "one piece")
+        assert _state(results) == (10, reason is None, reason, 2)
+        assert results.total == total
+
+    def test_duplicate_inside_a_page_is_excluded_not_invalid(self, shinden_html, client_for):
+        html = shinden_html("search_frieren.html").replace(
+            "/series/68641-sousou-no-frieren-2nd-season", "/series/61064-sousou-no-frieren"
+        )
+        assert _state(search_series(client_for(_with_total(html, 3)), "frieren")) == (3, True, None, 1)
+
+    def test_no_results_is_complete(self, shinden_html, client_for, diag_events):
+        assert _state(search_series(client_for(shinden_html("search_empty.html")), "zzq")) == (0, True, None, 1)
+        assert diag_events == []

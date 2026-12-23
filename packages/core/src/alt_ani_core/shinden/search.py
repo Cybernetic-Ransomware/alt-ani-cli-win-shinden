@@ -7,9 +7,10 @@ from alt_ani_core.cancel import NEVER, CancelToken
 from alt_ani_core.config import SHINDEN_BASE
 from alt_ani_core.dom import Document, Node
 from alt_ani_core.dom import parse as parse_html
+from alt_ani_core.errors import AccessBlockedError, ParseError
 from alt_ani_core.models import SearchResults, SeriesHit
 from alt_ani_core.shinden.utils import ParseTally, _check_challenge, drift
-from alt_ani_core.transport.api import HttpSession, TransportError
+from alt_ani_core.transport.api import HttpSession, HttpStatusError, TransportError
 
 # /titles/ is the route for titles without online episodes; /series/ 404s for them.
 _HIT_HREF_RE = re.compile(r"^(?:https?://shinden\.pl)?/(series|titles)/(\d+)-([^/?#\s]+)")
@@ -25,7 +26,8 @@ class _SearchPage:
     rows: int
     repeated: int
     total: int | None
-    next_url: str | None
+    # raw href of the "show more" link, unchecked; empty when the link has none, None when there is no link
+    next_href: str | None
 
 
 def search_series(client: HttpSession, query: str, *, cancel: CancelToken = NEVER) -> SearchResults:
@@ -37,37 +39,55 @@ def search_series(client: HttpSession, query: str, *, cancel: CancelToken = NEVE
     seen: set[str] = set()
     first = _parse_page(resp.text, tally, seen, first=True)
     hits = list(first.hits)
-    next_url = first.next_url
+    total = first.total
+    next_href = first.next_href
     pages_fetched = 1
-    reason: str | None = None
-    while next_url is not None:
+    stopped: str | None = None
+    while next_href is not None:
+        next_url = _next_url(next_href)
+        if next_url is None:
+            stopped = "parse_error"
+            break
         if pages_fetched >= MAX_SEARCH_PAGES:
-            reason = "page_limit"
+            stopped = "page_limit"
             break
         cancel.wait(_PAGE_DELAY_SEC)
         try:
             page_resp = client.get(next_url)
             page_resp.raise_for_status()
-        except TransportError:
-            reason = "http_error"
+            page = _parse_page(page_resp.text, tally, seen, first=False)
+        except (TransportError, ParseError) as exc:
+            stopped = _stop_reason(exc)
             break
-        page = _parse_page(page_resp.text, tally, seen, first=False)
         pages_fetched += 1
         hits.extend(page.hits)
+        total = page.total if total is None else total
         if not page.rows:
-            reason = "empty_page"
+            stopped = "empty_page"
             break
         if page.repeated and not page.hits:
-            reason = "repeated_page"
+            stopped = "repeated_page"
             break
-        next_url = page.next_url
+        next_href = page.next_href
 
-    if reason is None and first.total is not None and len(seen) != first.total:
-        diagnostics.shinden_count_mismatch(_PAGE, "total", expected=first.total, actual=len(seen))
-    if reason is not None:
-        diagnostics.shinden_search_incomplete(pages_fetched, len(hits), first.total, reason)
+    # Most important first: a lost row can sit anywhere, so it shifts positions and outranks any reason for stopping.
+    reasons = ["invalid_rows"] if tally.invalid else []
+    if stopped is not None:
+        reasons.append(stopped)
+    elif total is not None and len(hits) != total:
+        diagnostics.shinden_count_mismatch(_PAGE, "total", expected=total, actual=len(hits))
+        if len(hits) < total:
+            reasons.append("count_mismatch")
+    for reason in reasons:
+        diagnostics.shinden_search_incomplete(pages_fetched, len(hits), total, reason)
     tally.finish()
-    return SearchResults(hits=hits, total=first.total, pages_fetched=pages_fetched, incomplete_reason=reason)
+    return SearchResults(hits=hits, total=total, pages_fetched=pages_fetched, incomplete_reason=reasons[0] if reasons else None)
+
+
+def _stop_reason(exc: TransportError | ParseError) -> str:
+    if isinstance(exc, AccessBlockedError) or (isinstance(exc, HttpStatusError) and exc.status == 403):
+        return "access_blocked"
+    return "parse_error" if isinstance(exc, ParseError) else "http_error"
 
 
 def _total_count(tree: Document) -> int | None:
@@ -79,14 +99,20 @@ def _total_count(tree: Document) -> int | None:
     return int(digits) if digits else None
 
 
-def _next_url(tree: Document) -> str | None:
+def _next_href(tree: Document) -> str | None:
     link = tree.css_first("a[data-sh-wiecej]")
-    if link is None:
+    return None if link is None else link.attributes.get("href") or ""
+
+
+def _next_url(href: str) -> str | None:
+    """None for anything but a search page on shinden.pl, so such a link is never requested."""
+    try:
+        url = urljoin(f"{SHINDEN_BASE}/", href)
+        parts = urlsplit(url)
+    except ValueError:
         return None
-    url = urljoin(f"{SHINDEN_BASE}/", link.attributes.get("href") or "")
-    parts = urlsplit(url)
     if (parts.scheme, parts.netloc, parts.path) != ("https", urlsplit(SHINDEN_BASE).netloc, "/series"):
-        raise drift(_PAGE, "next-page link does not point at /series")
+        return None
     return url
 
 
@@ -95,13 +121,18 @@ def _text(row: Node, selector: str) -> str:
     return " ".join(node.text().split()) if node else ""
 
 
+def _hit_match(row: Node) -> re.Match[str] | None:
+    link = row.css_first("a[href]")
+    return _HIT_HREF_RE.match(link.attributes.get("href") or "") if link else None
+
+
 def _parse_page(html: str, tally: ParseTally, seen: set[str], *, first: bool) -> _SearchPage:
     """A page past the first may legitimately be empty while the counter stays positive (out-of-range page)."""
     tree = parse_html(html)
     _check_challenge(tree, _PAGE)
     total = _total_count(tree)
     empty_marker = tree.css_first("div.sh-szukaj-brak") is not None
-    empty = _SearchPage(hits=[], rows=0, repeated=0, total=total, next_url=None)
+    empty = _SearchPage(hits=[], rows=0, repeated=0, total=total, next_href=None)
 
     results_list = tree.css_first("ol.sh-tagi-wyniki")
     if results_list is None:
@@ -118,9 +149,14 @@ def _parse_page(html: str, tally: ParseTally, seen: set[str], *, first: bool) ->
 
     hits: list[SeriesHit] = []
     repeated = 0
-    for row in rows:
-        link = row.css_first("a[href]")
-        m = _HIT_HREF_RE.match(link.attributes.get("href") or "") if link else None
+    top_level = {hash(item) for item in results_list.iter()}
+    for row in results_list.css("li"):
+        m = _hit_match(row)
+        if "sh-tagi-wynik" not in (row.attributes.get("class") or "").split():
+            # a series first linked from an unknown list item is a lost hit, even if a later duplicate is readable
+            if hash(row) in top_level and m is not None and m.group(2) not in seen:
+                tally.reject("unrecognised_row")
+            continue
         if m is None:
             tally.reject("bad_href")
             continue
@@ -143,4 +179,4 @@ def _parse_page(html: str, tally: ParseTally, seen: set[str], *, first: bool) ->
 
     if total is not None and len(rows) > total:
         diagnostics.shinden_count_mismatch(_PAGE, "total", expected=total, actual=len(rows))
-    return _SearchPage(hits=hits, rows=len(rows), repeated=repeated, total=total, next_url=_next_url(tree))
+    return _SearchPage(hits=hits, rows=len(rows), repeated=repeated, total=total, next_href=_next_href(tree))

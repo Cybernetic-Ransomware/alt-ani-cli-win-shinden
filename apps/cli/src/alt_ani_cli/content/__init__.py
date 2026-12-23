@@ -35,9 +35,16 @@ def error_text(exc: ShindenError) -> str:
     return redact_text(exc)
 
 
+def search_incomplete_reason(results: SearchResults) -> str:
+    reasons = CONTENT["progress"]["search_incomplete_reasons"]
+    return reasons.get(results.incomplete_reason, reasons["unknown"])
+
+
 def search_incomplete_text(results: SearchResults) -> str:
-    total = results.total if results.total is not None else "?"
-    return CONTENT["progress"]["search_incomplete"].format(shown=len(results.hits), total=total)
+    shown, reason = len(results.hits), search_incomplete_reason(results)
+    if results.total is None or results.total <= shown:
+        return CONTENT["progress"]["search_incomplete_no_total"].format(shown=shown, reason=reason)
+    return CONTENT["progress"]["search_incomplete"].format(shown=shown, total=results.total, reason=reason)
 
 
 def episodes_incomplete_text(listing: EpisodeListing) -> str:

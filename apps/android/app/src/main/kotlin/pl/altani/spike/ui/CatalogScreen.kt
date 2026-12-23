@@ -170,7 +170,7 @@ private fun SearchResults(state: CatalogFlow.State, flow: CatalogFlow) {
         is Load.Ready -> {
             val page = load.value
             if (page.hits.isEmpty()) return Text("No results for \"${page.query}\".")
-            page.incompleteReason?.let { Note("Showing the first ${page.hits.size} of ${page.total ?: "?"} results ($it).") }
+            page.incompleteReason?.let { Note(CatalogMessages.searchIncomplete(page.hits.size, page.total, it)) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(state.order == HitOrder.RELEVANCE, { flow.orderBy(HitOrder.RELEVANCE) }, { Text("Best match") })
                 FilterChip(state.order == HitOrder.NEWEST, { flow.orderBy(HitOrder.NEWEST) }, { Text("Newest first") })

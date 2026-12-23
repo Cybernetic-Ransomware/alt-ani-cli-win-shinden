@@ -19,7 +19,7 @@ class SearchResults:
     # the site's result counter across all pages; None when the page had none
     total: int | None = None
     pages_fetched: int = 1
-    # page_limit, http_error, repeated_page or empty_page; None when the site reported no further page
+    # invalid_rows or count_mismatch when hits can be missing anywhere, else why paging stopped (see search_series)
     incomplete_reason: str | None = None
 
     @property
