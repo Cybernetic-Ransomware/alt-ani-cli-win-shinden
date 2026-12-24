@@ -11,6 +11,8 @@ from alt_ani_core.extract.common import (
 from alt_ani_core.messages import MESSAGES as EXCEPTIONS
 from alt_ani_core.models import StreamVariant
 
+_HTML_EXTS = frozenset({"html", "htm", "xhtml"})
+
 
 def _cause_chain(exc: BaseException) -> list[BaseException]:
     # yt-dlp nests the real error in DownloadError.exc_info and ExtractorError/RequestError.cause
@@ -75,6 +77,11 @@ def _protocol(fmt: dict, url: str) -> StreamProtocol:
     return sniff_protocol(url)
 
 
+def _is_html(fmt: dict, url: str) -> bool:
+    """yt-dlp may derive ext from the URL alone, so an HLS/DASH manifest can carry ext=html."""
+    return _protocol(fmt, url) is StreamProtocol.PROGRESSIVE and str(fmt.get("ext") or "").lower() in _HTML_EXTS
+
+
 def _variant(fmt: dict, url: str, headers: dict[str, str], label: str = "") -> StreamVariant:
     protocol = _protocol(fmt, url)
     ext = fmt.get("ext")
@@ -118,13 +125,21 @@ def resolve(embed_url: str, referer: str, options: ExtractOptions | None = None)
     headers.setdefault("Referer", referer)
     headers.setdefault("User-Agent", USER_AGENT)
 
+    candidates: list[tuple[dict, str]] = []
+    html_urls: set[str] = set()
+    for fmt in info.get("formats") or []:
+        fmt_url = fmt.get("url") or fmt.get("manifest_url", "")
+        if fmt_url and _is_html(fmt, fmt_url):
+            html_urls.add(fmt_url)
+        elif fmt_url:
+            candidates.append((fmt, fmt_url))
+
     by_label: dict[str, StreamVariant] = {}
     best_label = ""
     best_height = 0
-    for fmt in info.get("formats") or []:
-        fmt_url = fmt.get("url") or fmt.get("manifest_url", "")
+    for fmt, fmt_url in candidates:
         height = fmt.get("height") or 0
-        if fmt_url and height:
+        if height:
             label = f"{height}p"
             by_label[label] = _variant(fmt, fmt_url, headers, label)
             if height > best_height:
@@ -135,7 +150,10 @@ def resolve(embed_url: str, referer: str, options: ExtractOptions | None = None)
         variants = tuple(by_label.values())
         return Stream(variants=variants, default_index=list(by_label).index(best_label))
 
-    url = info.get("url") or info.get("manifest_url", "")
+    source, url = info, info.get("url") or info.get("manifest_url", "")
+    if url and (url in html_urls or _is_html(info, url)):
+        # yt-dlp copies its best pick to the top level, so an HTML pick may hide a video that has no height
+        source, url = next(((f, u) for f, u in reversed(candidates) if f.get("vcodec") != "none"), (info, ""))
     if not url:
         raise ExtractError(EXCEPTIONS["ytdlp"]["no_url"].format(embed_url=repr(embed_url)), CATEGORY_NO_STREAM_URL)
-    return Stream(variants=(_variant(info, url, headers),))
+    return Stream(variants=(_variant(source, url, headers),))

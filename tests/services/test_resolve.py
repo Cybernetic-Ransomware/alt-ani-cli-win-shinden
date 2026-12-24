@@ -2,6 +2,7 @@ from unittest.mock import MagicMock, call
 
 import pytest
 
+from alt_ani_core import extract
 from alt_ani_core.config import ExtractOptions
 from alt_ani_core.errors import AntiBotError, NoStreamError, ShindenXhrError, SourcesExhaustedError
 from alt_ani_core.events import (
@@ -97,7 +98,13 @@ class TestResolveDiagnostics:
         assert args[0] == "vidawra.cc"
         assert args[1] is True
         assert args[2] is None
-        assert kwargs == {"xhr_backend": "new_xhr", "token_refreshed": False, "xhr_fallback": None}
+        assert kwargs == {
+            "used_fallback": False,
+            "fallback_layer": None,
+            "xhr_backend": "new_xhr",
+            "token_refreshed": False,
+            "xhr_fallback": None,
+        }
 
     def test_seams_get_the_session_state_and_extract_options(self, session, engine, embed_seam, extract_seam):
         embed_seam.return_value = _EMBED
@@ -167,6 +174,77 @@ class TestResolveDiagnostics:
         assert kwargs["layer"] == "shinden_api"
         assert kwargs["category"] == "anti_bot"
         extract_seam.assert_not_called()
+
+
+def _via_fallback(outcome: object):
+    def _extract(_url, _referer, *, on_fallback, **_kwargs):
+        on_fallback("extractor_fallback", "host.example", "HTTP 403")
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    return _extract
+
+
+def _direct(_url, _referer, **_kwargs):
+    return make_stream()
+
+
+def _in_turn(*extractors):
+    pending = iter(extractors)
+    return lambda *args, **kwargs: next(pending)(*args, **kwargs)
+
+
+def _fallback_fields(diag) -> list[tuple]:
+    return [(c.args[1], c.kwargs["used_fallback"], c.kwargs["fallback_layer"]) for c in diag.resolve_result.call_args_list]
+
+
+@pytest.mark.unit
+class TestSuccessfulFallbackDiagnostics:
+    def test_fallback_success_is_marked_and_host_health_keeps_the_host_family(self, session, embed_seam, extract_seam, diag):
+        embed_seam.return_value = _EMBED
+        extract_seam.side_effect = _via_fallback(make_stream())
+
+        session.resolve(_PLAYER)
+
+        assert _fallback_fields(diag) == [(True, True, "ytdlp")]
+        assert diag.host_health.call_args.kwargs["resolver"] == "vidara"
+
+    @pytest.mark.parametrize(
+        ("refreshed", "expected"),
+        [(_direct, (True, False, None)), (_via_fallback(make_stream()), (True, True, "ytdlp"))],
+        ids=["direct", "fallback"],
+    )
+    def test_refreshed_embed_reports_only_its_own_extraction(
+        self, session, embed_seam, extract_seam, diag, refreshed, expected
+    ):
+        _prime_cache(session, embed_seam, _PLAYER, _EMBED)
+        embed_seam.return_value = _EMBED
+        extract_seam.side_effect = _in_turn(_via_fallback(NoStreamError("stale")), refreshed)
+
+        session.resolve(_PLAYER)
+
+        assert _fallback_fields(diag) == [expected]
+
+    def test_deferred_candidate_reports_its_own_fallback(self, session, engine, embed_seam, extract_seam, diag):
+        engine.health.record("hosta.example", "seed", Signal.HARD)
+        embed_seam.side_effect = _embeds({"a1": _EMBED_HOST_A, "b1": _EMBED_HOST_B})
+        failed = _no_stream(layer="custom", category="http_error", http_status=403)
+        extract_seam.side_effect = _in_turn(MagicMock(side_effect=failed), _via_fallback(make_stream()))
+
+        session.resolve(_PLAYER_A, candidates=[_PLAYER_A, _PLAYER_B], policy=WALK)
+
+        assert _fallback_fields(diag) == [(False, False, None), (True, True, "ytdlp")]
+
+    def test_ytdlp_as_the_first_extractor_is_not_a_fallback(self, opened, embed_seam, diag, monkeypatch):
+        monkeypatch.setitem(extract.HOST_RULES, "hosta.example", extract.HostRule("ytdlp"))
+        monkeypatch.setattr(extract.ytdlp_resolver, "resolve", lambda *_args: make_stream())
+        embed_seam.return_value = _EMBED_HOST_A
+
+        opened()[1].resolve(_PLAYER_A)
+
+        assert _fallback_fields(diag) == [(True, False, None)]
+        assert diag.host_health.call_args.kwargs["resolver"] == "ytdlp"
 
 
 @pytest.mark.unit

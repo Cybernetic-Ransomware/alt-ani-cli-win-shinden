@@ -260,7 +260,7 @@ class EpisodeSession:
                 return None
 
             try:
-                stream = self._extract(op, embed, options, cancel)
+                stream, used_fallback = self._extract(op, embed, options, cancel)
             except NoStreamError:
                 if cached is None:
                     raise
@@ -268,7 +268,7 @@ class EpisodeSession:
                 embed = self._fresh_embed(op, candidate, cancel)
                 host = diagnostics.host_of_url(embed.url)
                 health.learn_label(candidate.player, host)
-                stream = self._extract(op, embed, options, cancel)
+                stream, used_fallback = self._extract(op, embed, options, cancel)
         except (NoStreamError, AntiBotError, ShindenXhrError) as exc:
             # an interrupted operation is not this source's failure: no penalty, no record, no next candidate
             op.check()
@@ -278,7 +278,7 @@ class EpisodeSession:
                 raise
             return None
         op.check()
-        self._record_success(host, candidate, start)
+        self._record_success(host, candidate, start, used_fallback)
         return ResolvedStream(stream=stream, source=candidate, embed=embed)
 
     def _last_resort(
@@ -305,14 +305,14 @@ class EpisodeSession:
 
             start = self._engine.clock()
             try:
-                stream = self._extract(op, entry.embed, options, cancel)
+                stream, used_fallback = self._extract(op, entry.embed, options, cancel)
             except NoStreamError as exc:
                 op.check()
                 self._record_failure(entry.host, entry.candidate, exc, start)
                 attempts.append(SourceAttempt(source=entry.candidate, host=entry.host, error=type(exc).__name__))
                 continue
             op.check()
-            self._record_success(entry.host, entry.candidate, start)
+            self._record_success(entry.host, entry.candidate, start, used_fallback)
             return ResolvedStream(stream=stream, source=entry.candidate, embed=entry.embed)
         return None
 
@@ -334,19 +334,29 @@ class EpisodeSession:
         op.check()
         return embed
 
-    def _extract(self, op: Operation, embed: EmbedURL, options: ExtractOptions | None, cancel: CancelToken) -> Stream:
+    def _extract(
+        self, op: Operation, embed: EmbedURL, options: ExtractOptions | None, cancel: CancelToken
+    ) -> tuple[Stream, bool]:
         events = self._engine.events
+        used_fallback = False
+
+        def on_fallback(kind: str, host: str, text: str) -> None:
+            nonlocal used_fallback
+            used_fallback = True
+            events.emit(ExtractorFallback(kind=kind, host=host, redacted_text=text))
+
         # the only place the embed URL is reported; failure messages carry the host only
         events.emit(EmbedResolved(redacted_url=redact_text(embed.url)))
-        return extract.resolve(
+        stream = extract.resolve(
             embed.url,
             embed.referer,
             transport=op.transport,
             options=options,
-            on_fallback=lambda kind, host, text: events.emit(ExtractorFallback(kind=kind, host=host, redacted_text=text)),
+            on_fallback=on_fallback,
             cancel=cancel,
             check=op.check,
         )
+        return stream, used_fallback
 
     def _defer_diag(self, action: str, candidate: PlayerEntry, host: str) -> None:
         diagnostics.health_defer(
@@ -359,12 +369,20 @@ class EpisodeSession:
             http_status=None,
         )
 
-    def _record_success(self, host: str | None, candidate: PlayerEntry, start: float) -> None:
+    def _record_success(self, host: str | None, candidate: PlayerEntry, start: float, used_fallback: bool) -> None:
         if host is not None:
             _emit_transition(
                 self._engine.health.record(host, candidate.online_id, Signal.SUCCESS), category=None, http_status=None
             )
-        diagnostics.resolve_result(host, True, None, self._engine.clock() - start, **self._source.diag())
+        diagnostics.resolve_result(
+            host,
+            True,
+            None,
+            self._engine.clock() - start,
+            used_fallback=used_fallback,
+            fallback_layer="ytdlp" if used_fallback else None,
+            **self._source.diag(),
+        )
 
     def _record_failure(self, host: str | None, candidate: PlayerEntry, exc: ShindenError, start: float) -> None:
         fields = _failure_fields(exc)

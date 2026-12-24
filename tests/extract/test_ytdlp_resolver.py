@@ -10,6 +10,7 @@ from yt_dlp.utils import DownloadError, ExtractorError, RegexNotFoundError, Unsu
 
 from alt_ani_core.config import USER_AGENT, ExtractOptions
 from alt_ani_core.errors import OperationCancelled, StaleSessionError
+from alt_ani_core.extract.common import ExtractError
 from alt_ani_core.extract.ytdlp_resolver import _classify_ytdlp_error, resolve
 from alt_ani_core.models import StreamProtocol
 
@@ -181,6 +182,62 @@ class TestResolveYtdlp:
         ydl.extract_info.side_effect = interrupt()
         with patch("yt_dlp.YoutubeDL", return_value=ydl), pytest.raises(interrupt):
             resolve(_EMBED, _REFERER)
+
+
+_HTML = {"url": "https://host.example/page.html", "protocol": "https", "ext": "html"}
+_VIDEO = {"url": "https://cdn.example/v.mp4", "protocol": "https", "ext": "mp4"}
+
+
+@pytest.mark.unit
+class TestHtmlResults:
+    @pytest.mark.parametrize(
+        "info",
+        [
+            _HTML,
+            {"formats": [{**_HTML, "height": 720}]},
+            {"url": _HTML["url"], "protocol": "https", "formats": [{**_HTML, "height": 720}]},
+        ],
+        ids=["top-level", "formats", "rejected-format-repeated-at-top-level"],
+    )
+    def test_html_only_result_is_no_stream(self, info):
+        with _patch_ydl(info), pytest.raises(ExtractError) as exc_info:
+            resolve(_EMBED, _REFERER)
+        assert exc_info.value.category == "no_stream_url"
+
+    def test_best_quality_is_picked_after_html_is_dropped(self):
+        formats = [
+            {**_VIDEO, "url": "https://cdn.example/480.mp4", "height": 480},
+            {**_VIDEO, "url": "https://cdn.example/720.mp4", "height": 720},
+            {**_HTML, "height": 720},
+            {**_HTML, "height": 1080},
+        ]
+        with _patch_ydl({**formats[-1], "formats": formats}):
+            stream = resolve(_EMBED, _REFERER)
+        assert _labelled(stream) == {"480p": "https://cdn.example/480.mp4", "720p": "https://cdn.example/720.mp4"}
+        assert stream.default.label == "720p"
+
+    def test_html_pick_does_not_hide_a_video_without_height(self):
+        audio = {**_VIDEO, "url": "https://cdn.example/a.m4a", "ext": "m4a", "vcodec": "none"}
+        with _patch_ydl({**_HTML, "height": 720, "formats": [_VIDEO, audio, {**_HTML, "height": 720}]}):
+            stream = resolve(_EMBED, _REFERER)
+        assert [v.url for v in stream.variants] == [_VIDEO["url"]]
+
+    @pytest.mark.parametrize(
+        ("info", "protocol"),
+        [
+            ({"url": "https://host.example/e/sample", "protocol": "https"}, StreamProtocol.PROGRESSIVE),
+            ({"url": "https://cdn.example/master.html", "protocol": "m3u8_native", "ext": "html"}, StreamProtocol.HLS),
+            (
+                {"manifest_url": "https://cdn.example/manifest.html", "protocol": "http_dash_segments", "ext": "html"},
+                StreamProtocol.DASH,
+            ),
+        ],
+        ids=["ambiguous-embed-path", "hls", "dash"],
+    )
+    def test_ambiguous_or_segmented_result_is_kept(self, info, protocol):
+        with _patch_ydl(info):
+            stream = resolve(_EMBED, _REFERER)
+        assert stream.default.protocol is protocol
 
 
 def _download_error(inner: BaseException) -> DownloadError:
