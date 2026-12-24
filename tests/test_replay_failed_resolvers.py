@@ -131,6 +131,8 @@ class TestParseDiagnosticsLog:
         lines = [
             _line("player_selected", online_id="1", player="X"),
             _line("resolve_result", host="x.com", ok=True, elapsed=0.5),
+            _line("resolve_result", host="x.com", ok=True, used_fallback=False, elapsed=0.5),
+            _line("resolve_result", host="x.com", ok=True, used_fallback=True, fallback_layer="ytdlp", elapsed=0.5),
         ]
         log = tmp_path / "session.log"
         log.write_text("\n".join(lines), encoding="utf-8")

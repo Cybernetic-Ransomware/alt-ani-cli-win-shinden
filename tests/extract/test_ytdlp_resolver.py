@@ -10,6 +10,7 @@ from yt_dlp.utils import DownloadError, ExtractorError, RegexNotFoundError, Unsu
 
 from alt_ani_core.config import USER_AGENT, ExtractOptions
 from alt_ani_core.errors import OperationCancelled, StaleSessionError
+from alt_ani_core.extract.common import ExtractError
 from alt_ani_core.extract.ytdlp_resolver import _classify_ytdlp_error, resolve
 from alt_ani_core.models import StreamProtocol
 
@@ -181,6 +182,142 @@ class TestResolveYtdlp:
         ydl.extract_info.side_effect = interrupt()
         with patch("yt_dlp.YoutubeDL", return_value=ydl), pytest.raises(interrupt):
             resolve(_EMBED, _REFERER)
+
+
+_HTML = {"url": "https://host.example/page.html", "protocol": "https", "ext": "html"}
+_VIDEO = {"url": "https://cdn.example/v.mp4", "protocol": "https", "ext": "mp4"}
+_STORYBOARD = {
+    "url": "https://pics.example/thumbs",
+    "height": 100,
+    "protocol": "mhtml",
+    "ext": "mhtml",
+    "vcodec": "none",
+    "acodec": "none",
+}
+_AUDIO_TRACK = {
+    "url": "https://cdn.example/track.m4a",
+    "protocol": "https",
+    "ext": "m4a",
+    "acodec": "mp4a",
+    "vcodec": "none",
+}
+_VIDEO_TRACK = {**_VIDEO, "url": "https://cdn.example/video.mp4", "acodec": "none", "vcodec": "avc1", "fps": 60}
+_SPLIT = {
+    "requested_formats": [_VIDEO_TRACK, _AUDIO_TRACK],
+    "protocol": "https+https",
+    "ext": "mp4",
+    "vcodec": "avc1",
+    "acodec": "mp4a",
+}
+
+
+@pytest.mark.unit
+class TestHtmlResults:
+    @pytest.mark.parametrize(
+        "info",
+        [
+            _HTML,
+            {"formats": [{**_HTML, "height": 720}]},
+            {"url": _HTML["url"], "protocol": "https", "formats": [{**_HTML, "height": 720}]},
+            {**_HTML, "formats": [{"url": _HTML["url"], "height": 720}]},
+            {**_HTML, "formats": [{"url": _HTML["url"]}]},
+            {"formats": [{"url": _HTML["url"], "height": 720}, _HTML]},
+        ],
+        ids=[
+            "top-level",
+            "formats",
+            "rejected-format-repeated-at-top-level",
+            "rejected-top-level-repeated-with-height",
+            "rejected-top-level-repeated-without-height",
+            "both-copies-in-formats",
+        ],
+    )
+    def test_html_only_result_is_no_stream(self, info):
+        with _patch_ydl(info), pytest.raises(ExtractError) as exc_info:
+            resolve(_EMBED, _REFERER)
+        assert exc_info.value.category == "no_stream_url"
+
+    def test_best_quality_is_picked_after_html_is_dropped(self):
+        formats = [
+            {**_VIDEO, "url": "https://cdn.example/480.mp4", "height": 480},
+            {**_VIDEO, "url": "https://cdn.example/720.mp4", "height": 720},
+            {**_HTML, "height": 720},
+            {**_HTML, "height": 1080},
+        ]
+        with _patch_ydl({**formats[-1], "formats": formats}):
+            stream = resolve(_EMBED, _REFERER)
+        assert _labelled(stream) == {"480p": "https://cdn.example/480.mp4", "720p": "https://cdn.example/720.mp4"}
+        assert stream.default.label == "720p"
+
+    def test_html_pick_does_not_hide_a_video_without_height(self):
+        audio = {**_VIDEO, "url": "https://cdn.example/a.m4a", "ext": "m4a", "vcodec": "none"}
+        with _patch_ydl({**_HTML, "height": 720, "formats": [_VIDEO, audio, {**_HTML, "height": 720}]}):
+            stream = resolve(_EMBED, _REFERER)
+        assert [v.url for v in stream.variants] == [_VIDEO["url"]]
+
+    def test_video_without_height_is_picked_when_there_is_no_top_level_url(self):
+        with _patch_ydl({"formats": [_VIDEO, _HTML]}):
+            stream = resolve(_EMBED, _REFERER)
+        assert [v.url for v in stream.variants] == [_VIDEO["url"]]
+
+    def test_split_tracks_give_way_to_a_video_with_sound(self):
+        movie = {**_VIDEO, "acodec": "mp4a", "vcodec": "avc1", "http_headers": {"X-Marker": "movie"}}
+        with _patch_ydl({**_SPLIT, "formats": [_AUDIO_TRACK, movie, _VIDEO_TRACK]}):
+            stream = resolve(_EMBED, _REFERER)
+        assert [(v.url, v.headers.get("X-Marker")) for v in stream.variants] == [(movie["url"], "movie")]
+
+    def test_split_tracks_alone_are_no_stream(self):
+        with _patch_ydl({**_SPLIT, "formats": [_AUDIO_TRACK, _VIDEO_TRACK]}), pytest.raises(ExtractError) as exc_info:
+            resolve(_EMBED, _REFERER)
+        assert exc_info.value.category == "no_stream_url"
+
+    @pytest.mark.parametrize("top", [_HTML, _STORYBOARD], ids=["html-top", "storyboard-top"])
+    def test_storyboard_never_outranks_a_video_without_height(self, top):
+        with _patch_ydl({**top, "formats": [_STORYBOARD, _VIDEO, _HTML]}):
+            stream = resolve(_EMBED, _REFERER)
+        assert [(v.url, v.label) for v in stream.variants] == [(_VIDEO["url"], "")]
+
+    @pytest.mark.parametrize("size", [{}, {"height": 480}], ids=["without-height", "with-height"])
+    @pytest.mark.parametrize(
+        ("own", "expected"),
+        [({"http_headers": {"X-Marker": "movie"}}, {"X-Marker": "movie"}), ({}, {})],
+        ids=["own-headers", "no-headers"],
+    )
+    def test_headers_of_a_rejected_result_never_reach_another_url(self, size, own, expected):
+        page = {**_HTML, "http_headers": {"X-Marker": "page", "X-Page-Only": "1"}}
+        with _patch_ydl({**page, "formats": [{**_VIDEO, **size, **own}, page]}):
+            stream = resolve(_EMBED, _REFERER)
+        assert stream.default.url == _VIDEO["url"]
+        assert stream.default.headers == {"Referer": _REFERER, "User-Agent": USER_AGENT, **expected}
+
+    def test_format_without_headers_inherits_them_from_a_usable_top_level(self):
+        info = {"http_headers": {"X-Marker": "top"}, "formats": [{**_VIDEO, "height": 480}]}
+        with _patch_ydl(info):
+            stream = resolve(_EMBED, _REFERER)
+        assert stream.default.headers["X-Marker"] == "top"
+
+    def test_explicit_hls_copy_of_an_html_url_is_kept(self):
+        hls = {"url": _HTML["url"], "protocol": "m3u8_native", "ext": "html", "height": 720}
+        with _patch_ydl({**_HTML, "formats": [hls]}):
+            stream = resolve(_EMBED, _REFERER)
+        assert (stream.default.url, stream.default.protocol) == (_HTML["url"], StreamProtocol.HLS)
+
+    @pytest.mark.parametrize(
+        ("info", "protocol"),
+        [
+            ({"url": "https://host.example/e/sample", "protocol": "https"}, StreamProtocol.PROGRESSIVE),
+            ({"url": "https://cdn.example/master.html", "protocol": "m3u8_native", "ext": "html"}, StreamProtocol.HLS),
+            (
+                {"manifest_url": "https://cdn.example/manifest.html", "protocol": "http_dash_segments", "ext": "html"},
+                StreamProtocol.DASH,
+            ),
+        ],
+        ids=["ambiguous-embed-path", "hls", "dash"],
+    )
+    def test_ambiguous_or_segmented_result_is_kept(self, info, protocol):
+        with _patch_ydl(info):
+            stream = resolve(_EMBED, _REFERER)
+        assert stream.default.protocol is protocol
 
 
 def _download_error(inner: BaseException) -> DownloadError:

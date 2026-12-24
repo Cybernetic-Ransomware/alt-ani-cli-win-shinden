@@ -82,6 +82,30 @@ class TestNoninteractiveDiagnosticsContext:
         actions.play.assert_not_called()
         assert engine.history.watch_entries() == []
 
+    def test_html_from_the_ytdlp_fallback_is_never_played_or_recorded(
+        self, site, make_engine, cli_paths, console, diag_events, transport
+    ):
+        site.series([_EP1])
+        site.episode(_EP1, [_PLAYER_A])
+        transport.route("https://playera.example/e/11", "<html></html>")
+        engine = make_engine()
+        ydl = MagicMock()
+        ydl.__enter__.return_value = ydl
+        ydl.__exit__.return_value = False
+        ydl.extract_info.return_value = {"url": "https://host.example/page.html", "protocol": "https", "ext": "html"}
+
+        with patch("yt_dlp.YoutubeDL", return_value=ydl), patch("alt_ani_cli.player.runner.play") as play:
+            play.return_value = MagicMock(rc=0, elapsed=5.0)
+            run(options(), engine, cli_paths)
+
+        ydl.extract_info.assert_called_once()
+        play.assert_not_called()
+        assert engine.history.watch_entries() == []
+        (result,) = [fields for event, fields in diag_events if event == "resolve_result"]
+        assert (result["ok"], result["used_fallback"], result["fallback_category"]) == (False, True, "no_stream_url")
+        assert "success" not in [fields["signal"] for event, fields in diag_events if event == "host_health"]
+        assert "page.html" not in repr(diag_events)
+
     def test_episode_selected_uses_final_episode_number_and_title(self, site, make_engine, cli_paths, console, diag_log):
         diagnostics.configure(cli_paths.diagnostics_dir)
         site.series([_EP1])
