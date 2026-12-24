@@ -7,6 +7,8 @@ from alt_ani_cli.flow import handlers
 from alt_ani_cli.flow.handlers import HANDLERS, run_interactive
 from alt_ani_cli.flow.state import FlowState, Screen
 from alt_ani_cli.player.runner import PlayResult
+from alt_ani_core.errors import NoStreamError
+from alt_ani_core.events import SourceAttemptFailed
 from alt_ani_core.models import EpisodeListing
 from alt_ani_core.rules.health import HostState
 
@@ -260,6 +262,78 @@ class TestBackAfterAccessBlocked:
         )
         assert engine.history.watch_entries() == engine.history.download_entries() == []
         assert engine.health.state("filemoon.sx") is HostState.UNKNOWN
+
+
+_ONE_ATTEMPT = ["player_load", "player_show"]
+
+
+@pytest.mark.unit
+class TestSourcesExhaustedInTheLoop:
+    @pytest.fixture
+    def run(self, monkeypatch, make_engine, cli_paths, shinden):
+        monkeypatch.setattr("alt_ani_cli.ui.menus._USE_INQUIRER", False)
+        for ep in (PAGE_EP, EP2):
+            shinden.episode(ep, episode_html([PLAYER]))
+        shinden.player(PLAYER)
+        engine = make_engine(xhr_backend="api4")
+
+        def _run(picks, answers, extracted, **flags):
+            with (
+                patch("alt_ani_cli.ui.progress.spinner", noop_spinner),
+                patch("alt_ani_core.shinden.series.list_episodes", return_value=EpisodeListing(SERIES_REF, [EP2, PAGE_EP])),
+                patch("alt_ani_cli.ui.menus.select_episodes", side_effect=[*picks, None, _AskedAgain()]),
+                patch("alt_ani_cli.ui.menus.select_start_mode", return_value=None) as mock_start,
+                patch("alt_ani_cli.ui.menus.select_action", return_value="play"),
+                patch("builtins.input", side_effect=[*answers, _AskedAgain()]) as mock_input,
+                patch(_EXTRACT, side_effect=extracted),
+                patch("alt_ani_cli.player.runner.play", return_value=PlayResult(rc=0, elapsed=5.0)),
+            ):
+                run_interactive(CliOptions(url="https://shinden.pl/series/1-fate", **flags), engine, cli_paths)
+            assert mock_input.call_count == len(answers)
+            return engine, mock_start
+
+        return _run
+
+    @staticmethod
+    def _requests(shinden):
+        return [url.split("?")[0].rsplit("/", 1)[-1] for url in shinden.transport.urls]
+
+    @pytest.mark.parametrize(
+        ("answers", "flags", "opened"),
+        [
+            ([""], {}, [True]),
+            (["1", ""], {}, [True]),
+            (["2"], {}, [True]),
+            (["2"], {}, [False]),
+            (["2"], {}, [OSError("no desktop")]),
+            ([""], {"episode": "8"}, [True]),
+            (["2", "1"], {"episode": "8"}, [True]),
+        ],
+        ids=["enter", "twice", "browser", "browser-fails", "browser-raises", "episode-flag", "episode-flag-twice"],
+    )
+    def test_one_esc_leaves_the_episode_list(self, run, shinden, sink, browser_open, answers, flags, opened):
+        browser_open.side_effect = opened
+        picks = [[PAGE_EP, EP2]] * (len(answers) - ("episode" in flags))
+        engine, mock_start = run(picks, answers, [NoStreamError("dead")] * len(answers), **flags)
+        mock_start.assert_called_once()
+        assert self._requests(shinden) == ["8", *_ONE_ATTEMPT] * len(answers)
+        assert [call.args for call in browser_open.call_args_list] == [(PAGE_EP.url,)] * answers.count("2")
+        assert engine.history.watch_entries() == engine.history.download_entries() == []
+        assert len(sink.of(SourceAttemptFailed)) == len(answers)
+
+    def test_skip_moves_to_the_next_target_only(self, run, shinden, browser_open):
+        engine, mock_start = run([[PAGE_EP, EP2]], ["3"], [NoStreamError("dead"), STREAM])
+        mock_start.assert_not_called()
+        assert self._requests(shinden) == ["8", *_ONE_ATTEMPT, "2", *_ONE_ATTEMPT]
+        assert [e.last_ep for e in engine.history.watch_entries()] == [EP2.number]
+        browser_open.assert_not_called()
+
+    def test_failure_of_the_last_target_keeps_the_earlier_success(self, run, capsys):
+        engine, _ = run([[EP2, PAGE_EP]], [""], [STREAM, NoStreamError("dead")])
+        assert [e.last_ep for e in engine.history.watch_entries()] == [EP2.number]
+        output = capsys.readouterr().out
+        assert "Otwórz odcinek w przeglądarce" in output
+        assert "Pomiń odcinek" not in output
 
 
 def _screen_of(prompt: str) -> str:

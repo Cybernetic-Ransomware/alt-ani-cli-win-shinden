@@ -25,6 +25,7 @@ class Screen(Enum):
     PLAYER_PICK = auto()
     RESOLVE_STREAM = auto()  # virtual — network without UI
     ACCESS_BLOCKED = auto()  # the shared player API refused this client
+    SOURCES_EXHAUSTED = auto()  # every listed source failed while watching
     QUALITY_PICK = auto()
     ACTION_PICK = auto()
     RUN_ACTION = auto()  # virtual — playback/download
@@ -43,8 +44,9 @@ _VIRTUAL_SCREENS: frozenset[Screen] = frozenset(
         Screen.PLAYER_PICK,
         Screen.QUALITY_PICK,
         Screen.ACTION_PICK,
-        # Returns BACK to EPISODES_PICK, so it must not cover that entry:
+        # These return BACK to EPISODES_PICK, so they must not cover that entry:
         Screen.ACCESS_BLOCKED,
+        Screen.SOURCES_EXHAUSTED,
     }
 )
 

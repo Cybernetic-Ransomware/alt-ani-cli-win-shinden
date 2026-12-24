@@ -32,6 +32,7 @@ from alt_ani_cli.ui.menus import (
     select_series_from_download_history,
     select_series_from_history,
     select_series_once,
+    select_sources_exhausted_action,
     select_start_mode,
     show_modal_text,
 )
@@ -572,6 +573,46 @@ class TestSelectAccessBlockedAction:
         with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
             pipe.send_text(keys)
             assert select_access_blocked_action() == expected
+
+
+@pytest.mark.unit
+class TestSelectSourcesExhaustedAction:
+    @pytest.mark.parametrize(
+        ("answers", "offer_skip", "expected"),
+        [
+            (["1"], True, "episodes"),
+            (["2"], True, "browser"),
+            (["3"], True, "skip"),
+            ([""], True, None),
+            (["2"], False, "browser"),
+            (["3", ""], False, None),
+        ],
+        ids=["episodes", "browser", "skip", "enter", "last-browser", "last-has-no-skip"],
+    )
+    def test_fallback(self, monkeypatch, answers, offer_skip, expected):
+        monkeypatch.setattr("alt_ani_cli.ui.menus._USE_INQUIRER", False)
+        with patch("builtins.input", side_effect=answers) as mock_input:
+            assert select_sources_exhausted_action(offer_skip=offer_skip) == expected
+        assert mock_input.call_count == len(answers)
+
+    @pytest.mark.parametrize(
+        ("keys", "offer_skip", "expected"),
+        [
+            ("\r", True, "episodes"),
+            ("\x1b[B\r", True, "browser"),
+            ("\x1b[B\x1b[B\r", True, "skip"),
+            ("\x1b", True, None),
+            ("\r", False, "episodes"),
+            ("\x1b", False, None),
+        ],
+        ids=["enter", "browser", "skip", "esc", "last-enter", "last-esc"],
+    )
+    @pytest.mark.loopback  # on Windows asyncio builds its wake-up socket pair over 127.0.0.1
+    def test_inquirer_keys(self, monkeypatch, keys, offer_skip, expected):
+        monkeypatch.setattr("alt_ani_cli.ui.menus._USE_INQUIRER", True)
+        with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+            pipe.send_text(keys)
+            assert select_sources_exhausted_action(offer_skip=offer_skip) == expected
 
 
 @pytest.mark.unit

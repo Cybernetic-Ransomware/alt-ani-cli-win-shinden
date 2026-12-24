@@ -138,6 +138,12 @@ def _has_remaining_targets(state: FlowState) -> bool:
     return state.ep_idx < len(state.targets) - 1
 
 
+def _is_watching(state: FlowState) -> bool:
+    """True also before an action is picked."""
+    args = state.options
+    return not (args.download or args.debug) and state.episode_action in (None, "play")
+
+
 def _first_missing_index(episodes: list[EpisodeRow], downloaded: set[float]) -> int:
     return next((i for i, ep in enumerate(episodes) if ep.number not in downloaded), len(episodes) - 1)
 
@@ -561,6 +567,21 @@ def handle_access_blocked(state: FlowState) -> ScreenResult:
     return BACK  # EPISODES_PICK is still on the history stack
 
 
+def handle_sources_exhausted(state: FlowState) -> ScreenResult:
+    ep = state.current_ep
+    if ep is None:
+        raise AssertionError
+    progress.warn(_PROG["sources_exhausted"].format(number=ep.number))
+    choice = menus.select_sources_exhausted_action(offer_skip=_has_remaining_targets(state))
+    if choice == "skip":
+        state.ep_idx += 1
+        return Screen.EPISODE_DISPATCH
+    if choice == "browser":
+        browser.open_episode_page(ep)
+    state.pinned_player = None
+    return BACK  # EPISODES_PICK is still on the history stack
+
+
 def _fail_chosen_player(state: FlowState, ep: EpisodeRow) -> ScreenResult:
     if state.chosen_player is None:
         raise AssertionError
@@ -568,6 +589,10 @@ def _fail_chosen_player(state: FlowState, ep: EpisodeRow) -> ScreenResult:
     remaining = [p for p in state.players if p.online_id not in state.failed_ids]
     if remaining:
         return Screen.PLAYER_PICK  # try another (no history push — stays in same UI level)
+
+    if _is_watching(state):
+        state.resolved = None  # may still hold a stream of a source tried earlier
+        return Screen.SOURCES_EXHAUSTED
 
     progress.warn(_PROG["no_player_worked"].format(number=ep.number))
     state.ep_idx += 1
@@ -714,6 +739,7 @@ HANDLERS: dict[Screen, Callable[[FlowState], ScreenResult]] = {
     Screen.PLAYER_PICK: handle_player_pick,
     Screen.RESOLVE_STREAM: handle_resolve_stream,
     Screen.ACCESS_BLOCKED: handle_access_blocked,
+    Screen.SOURCES_EXHAUSTED: handle_sources_exhausted,
     Screen.QUALITY_PICK: handle_quality_pick,
     Screen.ACTION_PICK: handle_action_pick,
     Screen.RUN_ACTION: handle_run_action,

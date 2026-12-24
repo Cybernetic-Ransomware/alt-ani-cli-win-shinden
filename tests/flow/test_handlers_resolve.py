@@ -1,3 +1,4 @@
+from dataclasses import replace
 from unittest.mock import patch
 
 import pytest
@@ -88,8 +89,33 @@ class TestHandleResolveStream:
         assert state.resolved is None
         mock_warn.assert_not_called()
 
-    def test_last_source_exhausted_skips_the_episode(self):
-        state = _resolve_state(chosen_player=PLAYER2, failed_ids={PLAYER.online_id})
+    @pytest.mark.parametrize("action", [None, "play"])
+    def test_menu_waits_for_the_last_source_even_with_equal_names(self, action):
+        twin = replace(PLAYER2, player=PLAYER.player)
+        state = _resolve_state(players=(PLAYER, twin), episode_action=action, resolved=resolved_for(PLAYER))
+        state.session.resolve_script = _EXHAUSTED
+        with patch("alt_ani_cli.ui.progress.warn") as mock_warn:
+            assert HANDLERS[Screen.RESOLVE_STREAM](state) is Screen.PLAYER_PICK
+            state.chosen_player = twin
+            assert HANDLERS[Screen.RESOLVE_STREAM](state) is Screen.SOURCES_EXHAUSTED
+        assert state.failed_ids == {PLAYER.online_id, twin.online_id}
+        assert state.ep_idx == 0
+        assert state.resolved is None
+        mock_warn.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"options": CliOptions(download=True)},
+            {"options": CliOptions(debug=True)},
+            {"episode_action": "download"},
+            {"episode_action": "debug"},
+            {"episode_action": "download", "resume_mode": "download"},
+        ],
+        ids=["download-flag", "debug-flag", "download", "debug", "download-resume"],
+    )
+    def test_last_source_exhausted_skips_the_episode_unless_watching(self, fields):
+        state = _resolve_state(players=(PLAYER,), **fields)
         state.session.resolve_script = _EXHAUSTED
         with patch("alt_ani_cli.ui.progress.warn") as mock_warn:
             assert HANDLERS[Screen.RESOLVE_STREAM](state) is Screen.EPISODE_DISPATCH
@@ -269,6 +295,47 @@ class TestResolveStreamNeverReorders:
         ):
             assert HANDLERS[Screen.RESOLVE_STREAM](state) is Screen.ACTION_PICK
         mock_extract.assert_called_once()
+
+
+@pytest.mark.unit
+class TestSourcesExhausted:
+    def _run(self, choice, **fields):
+        fields = dict(targets=[PAGE_EP, EP2], pinned_player=player_fingerprint(PLAYER)) | fields
+        state = _resolve_state(**fields)
+        with (
+            patch("alt_ani_cli.ui.menus.select_sources_exhausted_action", return_value=choice) as mock_menu,
+            patch("alt_ani_cli.ui.progress.warn") as mock_warn,
+        ):
+            result = HANDLERS[Screen.SOURCES_EXHAUSTED](state)
+        mock_warn.assert_called_once_with(_PROG["sources_exhausted"].format(number=state.targets[0].number))
+        return state, result, mock_menu
+
+    @pytest.mark.parametrize(
+        ("choice", "opened"),
+        [("episodes", []), (None, []), ("browser", [PAGE_EP.url])],
+        ids=["default", "esc", "browser"],
+    )
+    def test_leaving_ends_the_queue(self, browser_open, choice, opened):
+        state, result, _ = self._run(choice)
+        assert result is BACK
+        assert state.pinned_player is None
+        assert state.ep_idx == 0
+        assert [call.args[0] for call in browser_open.call_args_list] == opened
+        assert state.completed_eps == set()
+        assert state.engine.history.watch_calls == []
+
+    def test_skip_keeps_the_queue_settings(self, browser_open):
+        state, result, _ = self._run("skip", episode_action="play", quality="720p")
+        assert result is Screen.EPISODE_DISPATCH
+        assert state.ep_idx == 1
+        assert state.pinned_player == player_fingerprint(PLAYER)
+        assert (state.episode_action, state.quality) == ("play", "720p")
+        browser_open.assert_not_called()
+
+    @pytest.mark.parametrize(("targets", "offered"), [([PAGE_EP, EP2], True), ([PAGE_EP], False)])
+    def test_skip_is_offered_only_with_a_next_target(self, targets, offered):
+        _, _, mock_menu = self._run(None, targets=targets)
+        mock_menu.assert_called_once_with(offer_skip=offered)
 
 
 _TURNSTILE = '{"error": {"code": "turnstile", "message": "SERVER TEXT"}}'

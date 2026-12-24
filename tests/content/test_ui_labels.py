@@ -183,6 +183,8 @@ class TestTemplatePlaceholders:
             (("progress", "prefetch_stopped"), ("{reason}",)),
             (("progress", "network_error"), ("{exc}",)),
             (("progress", "access_blocked"), ("{number", "{reason}")),
+            (("progress", "sources_exhausted"), ("{number",)),
+            (("menu", "sources_exhausted", "fallback_invalid"), ("{n}",)),
             (("progress", "browser_opened"), ("{number",)),
             (("progress", "browser_failed"), ("{url}",)),
             (("progress", "browser_bad_url"), ("{number",)),
