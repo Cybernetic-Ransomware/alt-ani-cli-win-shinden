@@ -81,9 +81,9 @@ def unpack_packer(html: str) -> str:
     return html + "\n" + decoded
 
 
-def _normalize_stream_url(url: str, embed_url: str) -> str:
-    """Unescape JSON-escaped slashes (\\/) and resolve host-relative paths against the embed URL."""
-    return urljoin(embed_url, url.replace(r"\/", "/"))
+def _normalize_stream_url(url: str, base_url: str) -> str:
+    """Unescape JSON-escaped slashes (\\/) and resolve relative URLs against the document URL."""
+    return urljoin(base_url, url.replace(r"\/", "/"))
 
 
 def _best_hls_url(html: str) -> str | None:
@@ -112,18 +112,18 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
 
     m = _SOURCES_RE.search(html)
     if m:
-        url = _normalize_stream_url(m.group(1), embed_url)
+        url = _normalize_stream_url(m.group(1), resp.final_url)
         return single_stream(url, {"Referer": embed_url, "User-Agent": USER_AGENT}, sniff_protocol(url))
 
     hls_url = _best_hls_url(html)
     if hls_url:
         return single_stream(
-            _normalize_stream_url(hls_url, embed_url), {"Referer": embed_url, "User-Agent": USER_AGENT}, StreamProtocol.HLS
+            _normalize_stream_url(hls_url, resp.final_url), {"Referer": embed_url, "User-Agent": USER_AGENT}, StreamProtocol.HLS
         )
 
     m = _FILE_RE.search(html)
     if m:
-        url = _normalize_stream_url(m.group(1), embed_url)
+        url = _normalize_stream_url(m.group(1), resp.final_url)
         return single_stream(url, {"Referer": embed_url, "User-Agent": USER_AGENT}, sniff_protocol(url))
 
     raise ExtractError(EXCEPTIONS["jwplayer"]["no_video_url"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)
