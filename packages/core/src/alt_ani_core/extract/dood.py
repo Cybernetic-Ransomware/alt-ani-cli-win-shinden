@@ -3,8 +3,10 @@ import time
 
 from alt_ani_core.config import USER_AGENT
 from alt_ani_core.extract.common import (
+    CATEGORY_NO_STREAM_URL,
     CATEGORY_PARSER_DRIFT,
     ExtractError,
+    FinalExtractError,
     Stream,
     StreamProtocol,
     single_stream,
@@ -14,6 +16,7 @@ from alt_ani_core.transport.api import EXTRACTOR_PROFILE, Transport
 
 _PASS_MD5_RE = re.compile(r"/pass_md5/([a-zA-Z0-9/_-]+)")
 _TOKEN_RE = re.compile(r"token=([a-zA-Z0-9]+)")
+_EMBED_RESTRICTED = "Video embed restricted for this domain"
 
 
 def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
@@ -26,6 +29,8 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
         resp = client.get(embed_url, headers={"Referer": referer, "User-Agent": USER_AGENT})
         resp.raise_for_status()
         html = resp.text
+        if html.strip() == _EMBED_RESTRICTED:
+            raise FinalExtractError(EXCEPTIONS["dood"]["embed_restricted"], CATEGORY_NO_STREAM_URL)
 
         m_pass = _PASS_MD5_RE.search(html)
         if not m_pass:

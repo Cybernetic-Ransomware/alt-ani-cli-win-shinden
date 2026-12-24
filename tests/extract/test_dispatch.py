@@ -34,7 +34,8 @@ from alt_ani_core.extract import (
     uqload,
     vidara,
 )
-from alt_ani_core.extract.common import CATEGORY_NO_STREAM_URL, CATEGORY_PARSER_DRIFT, ExtractError
+from alt_ani_core.extract.common import CATEGORY_NO_STREAM_URL, CATEGORY_PARSER_DRIFT, ExtractError, FinalExtractError
+from alt_ani_core.messages import MESSAGES
 from alt_ani_core.models import ExtractionFailure, StreamProtocol
 from alt_ani_core.testing import FakeTransport, make_stream
 from alt_ani_core.transport.api import EXTRACTOR_PROFILE, DecodeError, HttpStatusError, NetworkError, TransportTimeout
@@ -384,6 +385,65 @@ class TestResolveDispatch:
         for text in (str(exc_info.value), on_fallback.call_args[0][2]):
             assert "SECRET" not in text and "999" not in text
             assert "cdn.example/master.m3u8?token=<redacted>&expires=<redacted>" in text
+
+
+@pytest.mark.unit
+class TestDoodEmbedRestriction:
+    _URL = "https://dood.yt/e/testfilecode?token=SECRET"
+    _BODY = "Video embed restricted for this domain"
+
+    def test_refusal_ends_the_attempt_without_any_fallback(self):
+        transport = FakeTransport().script(self._BODY)
+        on_fallback = MagicMock()
+        with (
+            patch("alt_ani_core.extract.ytdlp_resolver.resolve") as mock_ytdlp,
+            pytest.raises(NoStreamError) as exc_info,
+        ):
+            resolve(self._URL, _REFERER, transport=transport, on_fallback=on_fallback)
+
+        assert transport.urls == [self._URL]
+        mock_ytdlp.assert_not_called()
+        on_fallback.assert_not_called()
+        err = exc_info.value
+        assert type(err) is NoStreamError
+        assert err.failure == ExtractionFailure(
+            layer="custom",
+            category=CATEGORY_NO_STREAM_URL,
+            http_status=None,
+            used_fallback=False,
+            fallback_layer=None,
+            fallback_category=None,
+            fallback_http_status=None,
+        )
+        assert isinstance(err.__cause__, FinalExtractError)
+        assert str(err) == MESSAGES["dood"]["embed_restricted"]
+        for text in (str(err), str(err.__cause__)):
+            assert not any(leak in text for leak in ("testfilecode", "SECRET", self._BODY))
+
+    def test_cancel_during_the_refused_request_wins_over_the_refusal(self):
+        cancel = CancelToken()
+
+        def _cancel_then_refuse(_request):
+            cancel.cancel()
+            return self._BODY
+
+        transport = FakeTransport().script(_cancel_then_refuse)
+        with pytest.raises(OperationCancelled):
+            resolve(self._URL, _REFERER, transport=transport, cancel=cancel)
+
+    def test_stale_operation_wins_over_the_refusal(self):
+        check = MagicMock(side_effect=[None, StaleSessionError()])
+        with pytest.raises(StaleSessionError):
+            resolve(self._URL, _REFERER, transport=FakeTransport().script(self._BODY), check=check)
+
+    @pytest.mark.parametrize("page", ["<html><body>no player here</body></html>", f"<html><body>{_BODY}</body></html>"])
+    def test_unrecognised_page_still_falls_back_to_ytdlp(self, page):
+        on_fallback = MagicMock()
+        with patch("alt_ani_core.extract.ytdlp_resolver.resolve", return_value=_STREAM) as mock_ytdlp:
+            stream = resolve(self._URL, _REFERER, transport=FakeTransport().script(page), on_fallback=on_fallback)
+        assert stream is _STREAM
+        mock_ytdlp.assert_called_once()
+        on_fallback.assert_called_once()
 
 
 _CUSTOM_URL = "https://mp4upload.com/embed-abc.html"

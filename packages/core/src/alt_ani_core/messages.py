@@ -50,6 +50,7 @@ MESSAGES: dict[str, dict[str, str]] = {
     "dood": {
         "bad_base_url": "dood: cannot parse base URL from {embed_url}",
         "no_pass_md5": "dood: no pass_md5 path found in {embed_url}",  # nosec B105
+        "embed_restricted": "dood: the host does not allow embedding this video on this domain — pick another player",
     },
     "jwplayer": {"no_video_url": "jwplayer extractor: cannot find video URL in {embed_url}"},
     "mp4upload": {"no_video_url": "mp4upload: cannot find video URL in {embed_url}"},

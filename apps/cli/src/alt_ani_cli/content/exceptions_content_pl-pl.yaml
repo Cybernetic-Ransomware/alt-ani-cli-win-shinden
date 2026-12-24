@@ -39,6 +39,7 @@ extract:
 dood:
   bad_base_url: "dood: nie można sparsować bazowego URL z {embed_url}"
   no_pass_md5: "dood: nie znaleziono ścieżki pass_md5 w {embed_url}"
+  embed_restricted: "dood: hosting nie zezwala na osadzenie tego materiału w tej domenie — wybierz inny player"
 
 jwplayer:
   no_video_url: "jwplayer extractor: nie można znaleźć URL wideo w {embed_url}"
