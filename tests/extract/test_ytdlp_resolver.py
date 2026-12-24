@@ -194,6 +194,21 @@ _STORYBOARD = {
     "vcodec": "none",
     "acodec": "none",
 }
+_AUDIO_TRACK = {
+    "url": "https://cdn.example/track.m4a",
+    "protocol": "https",
+    "ext": "m4a",
+    "acodec": "mp4a",
+    "vcodec": "none",
+}
+_VIDEO_TRACK = {**_VIDEO, "url": "https://cdn.example/video.mp4", "acodec": "none", "vcodec": "avc1", "fps": 60}
+_SPLIT = {
+    "requested_formats": [_VIDEO_TRACK, _AUDIO_TRACK],
+    "protocol": "https+https",
+    "ext": "mp4",
+    "vcodec": "avc1",
+    "acodec": "mp4a",
+}
 
 
 @pytest.mark.unit
@@ -244,6 +259,17 @@ class TestHtmlResults:
         with _patch_ydl({"formats": [_VIDEO, _HTML]}):
             stream = resolve(_EMBED, _REFERER)
         assert [v.url for v in stream.variants] == [_VIDEO["url"]]
+
+    def test_split_tracks_give_way_to_a_video_with_sound(self):
+        movie = {**_VIDEO, "acodec": "mp4a", "vcodec": "avc1", "http_headers": {"X-Marker": "movie"}}
+        with _patch_ydl({**_SPLIT, "formats": [_AUDIO_TRACK, movie, _VIDEO_TRACK]}):
+            stream = resolve(_EMBED, _REFERER)
+        assert [(v.url, v.headers.get("X-Marker")) for v in stream.variants] == [(movie["url"], "movie")]
+
+    def test_split_tracks_alone_are_no_stream(self):
+        with _patch_ydl({**_SPLIT, "formats": [_AUDIO_TRACK, _VIDEO_TRACK]}), pytest.raises(ExtractError) as exc_info:
+            resolve(_EMBED, _REFERER)
+        assert exc_info.value.category == "no_stream_url"
 
     @pytest.mark.parametrize("top", [_HTML, _STORYBOARD], ids=["html-top", "storyboard-top"])
     def test_storyboard_never_outranks_a_video_without_height(self, top):

@@ -92,6 +92,11 @@ def _is_playable(fmt: dict, html_urls: set[str]) -> bool:
     return bool(url) and (url not in html_urls or _protocol(fmt, "") is not StreamProtocol.PROGRESSIVE)
 
 
+def _has_split_tracks(info: dict) -> bool:
+    tracks = [*(info.get("requested_formats") or []), *(info.get("formats") or [])]
+    return any(fmt.get("vcodec") == "none" and fmt.get("acodec") != "none" for fmt in tracks)
+
+
 def _headers(own: dict | None, referer: str) -> dict[str, str]:
     return {"Referer": referer, "User-Agent": USER_AGENT, **(own or {})}
 
@@ -164,6 +169,9 @@ def resolve(embed_url: str, referer: str, options: ExtractOptions | None = None)
 
     if top_level_ok:
         return Stream(variants=(variant(info),))
+    if _has_split_tracks(info):
+        # the player gets a single URL, so a silent track is no substitute for a video with sound
+        formats = [fmt for fmt in formats if fmt.get("acodec") != "none"]
     if formats:
         return Stream(variants=(variant(formats[-1]),))
     raise ExtractError(EXCEPTIONS["ytdlp"]["no_url"].format(embed_url=repr(embed_url)), CATEGORY_NO_STREAM_URL)
