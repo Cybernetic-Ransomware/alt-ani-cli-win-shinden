@@ -170,7 +170,8 @@ Within the same audio language, PL subtitles come first, then EN, then the rest;
 Failed players are marked with `✗` and can be retried interactively.
 
 The last entry of the player menu, "Otwórz odcinek w przeglądarce", opens the plain shinden.pl episode page in the
-default browser without asking the player API first. The menu then comes back; an episode opened this way is not marked as watched.
+default browser. Opening it sends no additional player API requests (`--show-sources` may already have queried the API before
+the menu appeared). The menu then comes back; an episode opened this way is not marked as watched.
 
 ### When shinden refuses the player API
 
