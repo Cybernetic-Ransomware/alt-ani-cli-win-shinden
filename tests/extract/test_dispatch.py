@@ -37,7 +37,7 @@ from alt_ani_core.extract import (
 from alt_ani_core.extract.common import CATEGORY_NO_STREAM_URL, CATEGORY_PARSER_DRIFT, ExtractError, FinalExtractError
 from alt_ani_core.messages import MESSAGES
 from alt_ani_core.models import ExtractionFailure, StreamProtocol
-from alt_ani_core.testing import FakeTransport, make_stream
+from alt_ani_core.testing import FakeResponse, FakeTransport, make_stream
 from alt_ani_core.transport.api import EXTRACTOR_PROFILE, DecodeError, HttpStatusError, NetworkError, TransportTimeout
 
 _REFERER = "https://shinden.pl/"
@@ -385,6 +385,18 @@ class TestResolveDispatch:
         for text in (str(exc_info.value), on_fallback.call_args[0][2]):
             assert "SECRET" not in text and "999" not in text
             assert "cdn.example/master.m3u8?token=<redacted>&expires=<redacted>" in text
+
+    @pytest.mark.parametrize("host", ["streamwish.com", "unknownhost.tv"], ids=["known-jwplayer", "generic"])
+    def test_relative_source_after_redirect_resolves_without_fallback(self, host):
+        reply = FakeResponse('sources: [{file:"media/master.m3u8"}]', final_url="https://b.example/player/v2/index.html")
+        on_fallback = MagicMock()
+        with patch("alt_ani_core.extract.ytdlp_resolver.resolve") as mock_ytdlp:
+            stream = resolve(
+                f"https://{host}/e/abc", _REFERER, transport=FakeTransport().script(reply), on_fallback=on_fallback
+            )
+        assert stream.default.url == "https://b.example/player/v2/media/master.m3u8"
+        mock_ytdlp.assert_not_called()
+        on_fallback.assert_not_called()
 
 
 @pytest.mark.unit

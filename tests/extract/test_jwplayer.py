@@ -2,8 +2,11 @@
 
 import pytest
 
+from alt_ani_core.config import USER_AGENT
+from alt_ani_core.extract.common import CATEGORY_PARSER_DRIFT, ExtractError
 from alt_ani_core.extract.jwplayer import _best_hls_url, _decode_base_n, _normalize_stream_url, resolve, unpack_packer
 from alt_ani_core.models import StreamProtocol
+from alt_ani_core.testing import FakeResponse, FakeTransport
 from alt_ani_core.transport.api import EXTRACTOR_PROFILE
 
 _SIMPLE_PACKED = (
@@ -226,3 +229,87 @@ class TestResolveJwplayerFixture:
         call = session.get.call_args
         assert call.args == (_EMBED,)
         assert call.kwargs["headers"]["Referer"] == _REFERER
+
+
+_REDIRECTED_EMBED = "https://a.example/embed/id"
+_FINAL = "https://b.example/player/v2/index.html"
+
+
+@pytest.mark.unit
+class TestResolveAfterRedirect:
+    @pytest.mark.parametrize(
+        ("embed", "final_url", "body", "expected"),
+        [
+            pytest.param(
+                _REDIRECTED_EMBED,
+                "https://a.example/player/v2/index.html",
+                'sources: [{file:"media/master.m3u8"}]',
+                "https://a.example/player/v2/media/master.m3u8",
+                id="sources-new-directory-same-origin",
+            ),
+            pytest.param(
+                _REDIRECTED_EMBED,
+                _FINAL,
+                'sources: [{file:"/media/episode.mp4"}]',
+                "https://b.example/media/episode.mp4",
+                id="sources-root-relative-new-origin",
+            ),
+            pytest.param(
+                _REDIRECTED_EMBED,
+                _FINAL,
+                'var cfg = {file: "../media/archive/episode-006.mp4"};',
+                "https://b.example/player/media/archive/episode-006.mp4",
+                id="standalone-file-parent-directory",
+            ),
+            pytest.param(
+                "http://a.example/embed/id",
+                _FINAL,
+                'sources: [{file:"//cdn.example/media/episode.mp4"}]',
+                "https://cdn.example/media/episode.mp4",
+                id="scheme-relative-takes-final-scheme",
+            ),
+            pytest.param(
+                _REDIRECTED_EMBED,
+                _FINAL,
+                'sources: [{file:"https://cdn.example/v/master.m3u8?b=%2F2&a=1&flag"}]',
+                "https://cdn.example/v/master.m3u8?b=%2F2&a=1&flag",
+                id="absolute-unchanged",
+            ),
+        ],
+    )
+    def test_source_is_resolved_against_the_final_document(self, embed, final_url, body, expected):
+        transport = FakeTransport().script(FakeResponse(body, final_url=final_url))
+        stream = resolve(embed, _REFERER, transport)
+        assert stream.default.url == expected
+        assert stream.default.headers == {"Referer": embed, "User-Agent": USER_AGENT}
+
+    def test_packed_hls4_is_resolved_against_the_final_document(self, load_fixture):
+        html = load_fixture("jwplayer_morencius_packed.html")
+        assert '"hls4"' not in html and "master.m3u8" not in html
+
+        stream = resolve(_EMBED, _REFERER, FakeTransport().script(FakeResponse(html, final_url=_FINAL)))
+
+        assert stream.default.url == "https://b.example/stream/testfilecode/testtoken/1700000000/master.m3u8"
+        assert stream.default.protocol is StreamProtocol.HLS
+        assert stream.default.container is None
+        assert stream.default.headers == {"Referer": _EMBED, "User-Agent": USER_AGENT}
+
+    def test_final_url_secrets_stay_out_of_the_stream(self):
+        transport = FakeTransport().script(
+            FakeResponse('sources: [{file:"media/master.m3u8?b=%2F2&a=1"}]', final_url=f"{_FINAL}?sig=FINAL_SECRET#fragment")
+        )
+
+        stream = resolve(_REDIRECTED_EMBED, _REFERER, transport)
+
+        assert stream.default.url == "https://b.example/player/v2/media/master.m3u8?b=%2F2&a=1"
+        assert stream.default.headers == {"Referer": _REDIRECTED_EMBED, "User-Agent": USER_AGENT}
+        (request,) = transport.requests
+        assert (request.method, request.url) == ("GET", _REDIRECTED_EMBED)
+        assert request.headers == {"Referer": _REFERER, "User-Agent": USER_AGENT, "Accept": "text/html,*/*;q=0.9"}
+
+    def test_page_without_a_source_is_parser_drift_and_hides_the_final_url(self):
+        reply = FakeResponse("<html>nothing here</html>", final_url=f"{_FINAL}?sig=FINAL_SECRET#fragment")
+        with pytest.raises(ExtractError) as exc_info:
+            resolve(_REDIRECTED_EMBED, _REFERER, FakeTransport().script(reply))
+        assert exc_info.value.category == CATEGORY_PARSER_DRIFT
+        assert "FINAL_SECRET" not in str(exc_info.value) and "b.example" not in str(exc_info.value)
