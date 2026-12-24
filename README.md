@@ -173,6 +173,17 @@ The last entry of the player menu, "Otwórz odcinek w przeglądarce", opens the 
 default browser. Opening it sends no additional player API requests (`--show-sources` may already have queried the API before
 the menu appeared). The menu then comes back; an episode opened this way is not marked as watched.
 
+### When no source works
+
+When every listed source of an episode has failed to give a stream while watching, interactive mode asks what to do:
+
+- **Wróć do odcinków** — the default, also on Esc; ends the queue and goes back to the episode list,
+- **Otwórz odcinek w przeglądarce** — opens the episode page, then returns to the episode list,
+- **Pomiń odcinek i kontynuuj** — shown only when the queue has more episodes; goes on to the next one.
+
+The list respects the source filters, and an episode opened this way is not marked as watched. Downloads, `--debug` and
+non-interactive runs do not show this menu.
+
 ### When shinden refuses the player API
 
 All players of an episode share one shinden API. When it refuses access (HTTP 401/403/429, or a protection code such as
