@@ -545,6 +545,7 @@ class TestSelectPlayerOnce:
         ],
         ids=["enter", "browser", "ctrl-o", "ctrl-o-on-browser", "ctrl-c"],
     )
+    @pytest.mark.loopback  # on Windows asyncio builds its wake-up socket pair over 127.0.0.1
     def test_inquirer_keys(self, monkeypatch, keys, expected):
         monkeypatch.setattr("alt_ani_cli.ui.menus._USE_INQUIRER", True)
         with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
@@ -565,6 +566,7 @@ class TestSelectAccessBlockedAction:
         [("\r", "episodes"), ("\x1b[B\r", "browser"), ("\x1b", None)],
         ids=["enter", "down-enter", "esc"],
     )
+    @pytest.mark.loopback  # on Windows asyncio builds its wake-up socket pair over 127.0.0.1
     def test_inquirer_keys(self, monkeypatch, keys, expected):
         monkeypatch.setattr("alt_ani_cli.ui.menus._USE_INQUIRER", True)
         with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
