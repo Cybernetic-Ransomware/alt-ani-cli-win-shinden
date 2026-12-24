@@ -493,7 +493,7 @@ class TestResolveStreamXhrStop:
             patch("alt_ani_cli.ui.menus.select_player_once", return_value=("back", None)) as mock_pick,
         ):
             assert HANDLERS[Screen.RESOLVE_STREAM](state) is Screen.PLAYER_PICK
-            assert HANDLERS[Screen.PLAYER_PICK](state) is Screen.EPISODES_PICK
+            assert HANDLERS[Screen.PLAYER_PICK](state) is BACK
         # the picker must not claim the chosen player itself failed
         mock_warn.assert_not_called()
         assert mock_pick.call_args.kwargs["failed"] == set()

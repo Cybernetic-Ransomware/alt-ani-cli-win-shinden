@@ -5,7 +5,7 @@ import pytest
 from alt_ani_cli.args import CliOptions
 from alt_ani_cli.flow import handlers
 from alt_ani_cli.flow.handlers import HANDLERS, run_interactive
-from alt_ani_cli.flow.state import FlowState, Screen
+from alt_ani_cli.flow.state import BACK, FlowState, Screen
 from alt_ani_cli.player.runner import PlayResult
 from alt_ani_core.errors import NoStreamError
 from alt_ani_core.events import SourceAttemptFailed
@@ -21,6 +21,7 @@ from .support import (
     PLAYER2,
     SERIES_REF,
     STREAM,
+    FakeDownloads,
     episode_html,
     http,
     iframe,
@@ -146,11 +147,11 @@ class TestInteractiveFlow:
             screen = Screen.EPISODE_DISPATCH
             for _ in range(30):
                 result = HANDLERS[screen](state)
-                if result is Screen.EPISODES_PICK:
+                if result is BACK:
                     break
                 screen = result
             else:
-                pytest.fail("Handler loop did not return to EPISODES_PICK")
+                pytest.fail("Handler loop did not go back to EPISODES_PICK")
 
         mock_play.assert_called_once()
         assert 1.0 in state.completed_eps
@@ -334,6 +335,49 @@ class TestSourcesExhaustedInTheLoop:
         output = capsys.readouterr().out
         assert "Otwórz odcinek w przeglądarce" in output
         assert "Pomiń odcinek" not in output
+
+
+@pytest.mark.unit
+class TestBackToTheEpisodeList:
+    @pytest.mark.parametrize(
+        ("route", "returns", "flags"),
+        [
+            ("player", 1, {}),
+            ("player", 2, {}),
+            ("player", 2, {"episode": "8"}),
+            ("filter-no", 2, {"lang": "xx"}),
+            ("filter-esc", 1, {"lang": "xx"}),
+            ("cancel", 2, {"download": True}),
+        ],
+        ids=["player", "player-twice", "player-episode-flag", "filter-declined-twice", "filter-esc", "cancel-twice"],
+    )
+    def test_one_esc_leaves_the_episode_list(self, make_engine, cli_paths, shinden, route, returns, flags):
+        shinden.episode(PAGE_EP, episode_html([PLAYER] if route == "cancel" else [PLAYER, PLAYER2]))
+        shinden.player(PLAYER)
+        engine = make_engine(xhr_backend="api4")
+        picks = [[PAGE_EP, EP2]] * (returns - ("episode" in flags))
+        downloads = FakeDownloads(existing={PAGE_EP.number})
+
+        with (
+            patch("alt_ani_cli.ui.progress.spinner", noop_spinner),
+            patch("alt_ani_core.shinden.series.list_episodes", return_value=EpisodeListing(SERIES_REF, [EP2, PAGE_EP])),
+            patch("alt_ani_cli.ui.menus.select_episodes", side_effect=[*picks, *[None] * 4, _AskedAgain()]) as mock_list,
+            patch("alt_ani_cli.ui.menus.select_player_once", return_value=("back", None)) as mock_player,
+            patch("alt_ani_cli.ui.menus.confirm", return_value=False if route == "filter-no" else None) as mock_confirm,
+            patch("alt_ani_cli.ui.menus.select_existing_download_action", return_value="cancel") as mock_existing,
+            patch("alt_ani_cli.ui.menus.select_start_mode", return_value=None) as mock_start,
+            patch("alt_ani_cli.flow.handlers.download.run", side_effect=downloads),
+            patch(_EXTRACT, return_value=STREAM),
+        ):
+            run_interactive(CliOptions(url="https://shinden.pl/series/1-fate", **flags), engine, cli_paths)
+
+        assert mock_list.call_count - len(picks) == 1, "Esc presses needed to leave the episode list"
+        mock_start.assert_called_once()
+        shown = {"player": mock_player, "filter": mock_confirm, "cancel": mock_existing}
+        assert {name: mock.call_count for name, mock in shown.items() if mock.called} == {route.split("-")[0]: returns}
+        assert shinden.page_gets(PAGE_EP) == returns
+        assert shinden.page_gets(EP2) == 0
+        assert engine.history.watch_entries() == engine.history.download_entries() == []
 
 
 def _screen_of(prompt: str) -> str:

@@ -38,13 +38,10 @@ _VIRTUAL_SCREENS: frozenset[Screen] = frozenset(
         Screen.EPISODE_DISPATCH,
         Screen.RESOLVE_STREAM,
         Screen.RUN_ACTION,
-        # Per-episode navigation — these handle ESC internally by returning a
-        # concrete Screen rather than BACK, so they must not be pushed onto the
-        # global history stack (which only tracks series-level navigation):
+        # Per-episode screens — BACK from here means EPISODES_PICK, so they must not cover its history entry:
         Screen.PLAYER_PICK,
         Screen.QUALITY_PICK,
         Screen.ACTION_PICK,
-        # These return BACK to EPISODES_PICK, so they must not cover that entry:
         Screen.ACCESS_BLOCKED,
         Screen.SOURCES_EXHAUSTED,
     }
