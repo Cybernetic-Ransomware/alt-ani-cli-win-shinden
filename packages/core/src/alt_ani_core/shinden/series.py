@@ -1,5 +1,6 @@
 import math
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 
 from alt_ani_core import diagnostics
@@ -23,6 +24,7 @@ _TYPE_PREFIX_RE = re.compile(
 
 _SERIES_URL_RE = re.compile(r"shinden\.pl/(series|titles)/(\d+)-([^/?#\s]+)")
 _EPISODE_HREF_RE = re.compile(r"^(?:https?://shinden\.pl)?/episode/[^?#\s]+")
+_EPISODE_ID_RE = re.compile(r"https?://shinden\.pl/episode/(\d+)-[^/?#\s]+/view/(\d+)(?=[?#]|\Z)")
 _PAGE_PARAM_RE = re.compile(r"[?&]strona=(\d+)")
 
 EPISODES_PER_PAGE = 100
@@ -116,13 +118,13 @@ def list_episodes(client: HttpSession, ref: SeriesRef, *, cancel: CancelToken = 
         diagnostics.shinden_count_mismatch(_PAGE, "total", expected=first.total, actual=len(seen_keys))
         if first.total - len(seen_keys) > MAX_TOTAL_SHORTFALL:
             reason = "count_mismatch"
-    # Raw row keys include malformed entries. A matching counter alone cannot make resume safe.
-    if reason is None and rows and tally.invalid:
+    episodes = _dedupe(rows, tally)
+    # Raw row keys include rejected entries. A matching counter alone cannot make resume safe.
+    if reason is None and episodes and tally.invalid:
         reason = "invalid_rows"
     if reason is not None:
         diagnostics.shinden_episodes_incomplete(ref.id, pages_fetched, pages_total, reason)
 
-    episodes = _dedupe(rows, tally)
     tally.finish()
     return EpisodeListing(
         ref=SeriesRef(id=ref.id, slug=ref.slug, title=first.title or ref.title, url=ref.url),
@@ -133,11 +135,23 @@ def list_episodes(client: HttpSession, ref: SeriesRef, *, cancel: CancelToken = 
     )
 
 
+def _episode_identity(url: str) -> tuple[str, str] | str:
+    m = _EPISODE_ID_RE.match(url)
+    return (m.group(1), m.group(2)) if m else url
+
+
 def _dedupe(rows: list[EpisodeRow], tally: ParseTally) -> list[EpisodeRow]:
+    """Nothing on the page tells which of the episodes sharing a number is right, so all of them are dropped."""
+    identities: defaultdict[float, set[tuple[str, str] | str]] = defaultdict(set)
+    for row in rows:
+        identities[row.number].add(_episode_identity(row.url))
     seen_urls: set[str] = set()
     seen_numbers: set[float] = set()
     unique: list[EpisodeRow] = []
     for row in rows:
+        if len(identities[row.number]) > 1:
+            tally.reject("conflicting_number")
+            continue
         if row.url in seen_urls or row.number in seen_numbers:
             tally.exclude("duplicate")
             continue

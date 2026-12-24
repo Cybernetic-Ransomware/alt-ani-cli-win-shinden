@@ -50,6 +50,16 @@ def _truncated(html: str, keep: int) -> str:
     return re.sub(r'<li class="ep-row".*?</li>', lambda m: m.group(0) if next(rows, -1) < keep else "", html, flags=re.S)
 
 
+def _row(html: str, number: int) -> str:
+    (row,) = [r for r in re.findall(r'<li class="ep-row.*?</li>', html, flags=re.S) if f'ep-row__no">{number}<' in r]
+    return row
+
+
+def _swap(html: str, old: str, new: str) -> str:
+    assert html.count(old) == 1
+    return html.replace(old, new)
+
+
 def _events(events, name):
     return [fields for event, fields in events if event == name]
 
@@ -439,6 +449,119 @@ class TestListEpisodes:
         client.get.side_effect = [fake_response("", status=404), fake_response("", status=404)]
         with pytest.raises(HttpStatusError):
             list_episodes(client, _FRIEREN)
+
+
+@pytest.mark.unit
+class TestConflictingNumbers:
+    """In the fixture episode 14 is view/227837 and episode 15 is view/227838."""
+
+    _UNDISPUTED = [n for n in range(1, 29) if n not in (14, 15)]
+
+    @pytest.fixture
+    def html(self, shinden_html):
+        return shinden_html("episodes_frieren.html")
+
+    @pytest.mark.parametrize("swapped", [False, True])
+    def test_every_variant_is_dropped_in_any_order(self, html, client_for, diag_events, swapped):
+        row_14 = _row(html, 14)
+        row_15 = _row(html, 15)
+        renumbered = _swap(row_15, 'ep-row__no">15<', 'ep-row__no">14<')
+        first, second = (row_14, renumbered) if swapped else (renumbered, row_14)
+        html = _swap(_swap(html, row_14, second), row_15, first)
+        listing = list_episodes(client_for({1: html}), _FRIEREN)
+        assert [ep.number for ep in listing.episodes] == self._UNDISPUTED
+        assert not [ep.url for ep in listing.episodes if ep.url.endswith(("/227837", "/227838"))]
+        assert (listing.complete, listing.incomplete_reason) == (False, "invalid_rows")
+        assert diag_events == [
+            ("shinden_episodes_incomplete", {"id": _FRIEREN.id, "fetched": 1, "total": 1, "reason": "invalid_rows"}),
+            (
+                "shinden_parse_partial",
+                {"page": "episodes", "found": 28, "valid": 26, "invalid": "conflicting_number:2", "excluded": None},
+            ),
+        ]
+
+    def test_conflict_between_pages(self, shinden_html, client_for, diag_events):
+        p1 = _paged(_with_links(shinden_html("episodes_titles_p1.html")), total=200, last_page=2)
+        p2 = _paged(_with_links(shinden_html("episodes_titles_p2.html")), total=200, last_page=2)
+        p2 = _swap(p2, 'ep-row__no">1081<', 'ep-row__no">1082<')
+        listing = list_episodes(client_for({1: p1, 2: p2}), _ONE_PIECE)
+        assert [ep.number for ep in listing.episodes] == [n for n in range(982, 1182) if n not in (1081, 1082)]
+        assert listing.incomplete_reason == "invalid_rows"
+        (partial,) = _events(diag_events, "shinden_parse_partial")
+        assert (partial["found"], partial["valid"], partial["invalid"]) == (200, 198, "conflicting_number:2")
+
+    def test_repeated_variant_is_rejected_with_the_others(self, html, client_for, diag_events):
+        row_14 = _row(html, 14)
+        html = _swap(html, 'ep-row__no">15<', 'ep-row__no">14<').replace("</ol>", row_14 + "</ol>", 1)
+        listing = list_episodes(client_for({1: html}), _FRIEREN)
+        assert [ep.number for ep in listing.episodes] == self._UNDISPUTED
+        (partial,) = _events(diag_events, "shinden_parse_partial")
+        assert (partial["found"], partial["valid"], partial["excluded"]) == (29, 26, None)
+        assert partial["invalid"] == "conflicting_number:3"
+
+    def test_only_conflicting_rows_raise(self, html, client_for, diag_events):
+        rows = _row(html, 14) + _swap(_row(html, 15), 'ep-row__no">15<', 'ep-row__no">14<')
+        html = re.sub(r'<li class="ep-row.*</li>', lambda _: rows, html, flags=re.S)
+        html = _swap(html, 'ep-list__count">28', 'ep-list__count">2')
+        with pytest.raises(ParseError, match=r"all 2 expected records are invalid \(conflicting_number:2\)"):
+            list_episodes(client_for({1: html}), _FRIEREN)
+        assert _events(diag_events, "shinden_episodes_incomplete") == []
+
+    @pytest.mark.parametrize(
+        "href",
+        [
+            pytest.param("/episode/61064-sousou-no-frieren/view/227837", id="same"),
+            pytest.param("https://shinden.pl/episode/61064-sousou-no-frieren/view/227837", id="absolute"),
+            pytest.param("/episode/61064-frieren/view/227837", id="other-slug"),
+        ],
+    )
+    def test_same_episode_is_an_ordinary_duplicate(self, html, client_for, diag_events, href):
+        row = _row(html, 14)
+        copy = _swap(row, "/episode/61064-sousou-no-frieren/view/227837", href)
+        listing = list_episodes(client_for({1: _swap(html, row, row + copy)}), _FRIEREN)
+        assert listing.complete
+        assert [ep.number for ep in listing.episodes] == list(range(1, 29))
+        assert listing.episodes[13].url == f"{SHINDEN_BASE}/episode/61064-sousou-no-frieren/view/227837"
+        assert _events(diag_events, "shinden_parse_partial") == []
+
+    def test_unrecognised_path_is_compared_as_a_whole(self, html, client_for):
+        row = _row(html, 14)
+        other = _swap(row, "/view/227837", "/view/227837/extra")
+        assert list_episodes(client_for({1: _swap(html, row, other + other)}), _FRIEREN).complete
+        listing = list_episodes(client_for({1: _swap(html, row, row + other)}), _FRIEREN)
+        assert 14 not in [ep.number for ep in listing.episodes]
+        assert listing.incomplete_reason == "invalid_rows"
+
+    @pytest.mark.parametrize("raw", ["14.0", "14,0", "014"])
+    def test_equivalent_spelling_of_the_number_conflicts(self, html, client_for, raw):
+        listing = list_episodes(client_for({1: _swap(html, 'ep-row__no">15<', f'ep-row__no">{raw}<')}), _FRIEREN)
+        assert [ep.number for ep in listing.episodes] == self._UNDISPUTED
+        assert listing.incomplete_reason == "invalid_rows"
+
+    def test_fractional_number_is_a_separate_episode(self, html, client_for):
+        listing = list_episodes(client_for({1: _swap(html, 'ep-row__no">15<', 'ep-row__no">14.5<')}), _FRIEREN)
+        assert listing.complete
+        assert [ep.number for ep in listing.episodes[12:16]] == [13, 14, 14.5, 16]
+
+    @pytest.mark.parametrize("before", [False, True])
+    def test_rejected_row_does_not_claim_the_url_of_another_number(self, html, client_for, before):
+        row = _row(html, 15)
+        stray = _swap(row, 'ep-row__no">15<', 'ep-row__no">14<')
+        html = _swap(html, row, stray + row if before else row + stray)
+        listing = list_episodes(client_for({1: html}), _FRIEREN)
+        assert [ep.number for ep in listing.episodes] == [n for n in range(1, 29) if n != 14]
+        assert listing.episodes[13].url.endswith("/view/227838")
+
+    def test_pagination_error_takes_precedence(self, shinden_html, client_for, fake_response):
+        p1 = _paged(_with_links(shinden_html("episodes_titles_p1.html")), total=200, last_page=2)
+        p1 = _swap(p1, 'ep-row__no">1181<', 'ep-row__no">1180<')
+        listing = list_episodes(client_for({1: p1, 2: lambda _url: fake_response("", status=503)}), _ONE_PIECE)
+        assert (len(listing.episodes), listing.incomplete_reason) == (98, "http_error")
+
+    def test_count_mismatch_takes_precedence(self, html, client_for):
+        html = _swap(_swap(html, 'ep-list__count">28', 'ep-list__count">40'), 'ep-row__no">15<', 'ep-row__no">14<')
+        listing = list_episodes(client_for({1: html}), _FRIEREN)
+        assert (len(listing.episodes), listing.incomplete_reason) == (26, "count_mismatch")
 
 
 @pytest.mark.unit

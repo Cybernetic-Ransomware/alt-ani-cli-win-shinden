@@ -749,6 +749,19 @@ class TestNoninteractiveIncompleteEpisodeList:
 
         self._assert_nothing_happened(site, history, actions)
 
+    def test_resume_cannot_guess_between_two_episodes_with_one_number(
+        self, site, transport, engine, history, actions, cli_paths
+    ):
+        html = episodes_html(_EPISODES)
+        assert html.count('ep-row__no">4<') == 1
+        transport.route(f"{SERIES_URL}/episodes", html.replace('ep-row__no">4<', 'ep-row__no">3<'))
+
+        with pytest.raises(IncompleteEpisodeListError, match="invalid_rows"):
+            run(options(url=None, resume=True), engine, cli_paths)
+
+        self._assert_nothing_happened(site, history, actions)
+        assert transport.urls == [f"{SERIES_URL}/episodes"]
+
     @pytest.mark.parametrize("download", [False, True], ids=["watch", "download"])
     def test_resume_cannot_treat_a_rejected_last_row_as_finished(
         self, download, site, transport, engine, history, actions, cli_paths, console

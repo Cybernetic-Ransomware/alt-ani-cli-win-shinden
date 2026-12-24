@@ -87,6 +87,21 @@ def audit(audit_process):
     return _run
 
 
+def test_support_checks_survive_python_optimisation():
+    test = "tests/shinden/test_live_support.py::TestHitById::test_missing_id_fails"
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "COV_"))}
+    done = subprocess.run(
+        [sys.executable, "-O", "-m", "pytest", "-o", "addopts=", "-p", "no:cacheprovider", test],
+        cwd=_REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stdout
+
+
 class TestAuditLive:
     @pytest.mark.parametrize("url", [None, ""])
     def test_missing_configuration_runs_nothing(self, audit, tmp_path, url):
