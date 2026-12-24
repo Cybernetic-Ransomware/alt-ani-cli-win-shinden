@@ -8,7 +8,7 @@ from alt_ani_cli.content import EXCEPTIONS_PL
 from alt_ani_cli.player.headers import get_header
 from alt_ani_core.config import USER_AGENT
 from alt_ani_core.errors import PlayerNotFoundError
-from alt_ani_core.models import StreamVariant
+from alt_ani_core.models import StreamProtocol, StreamVariant
 
 
 def log_file() -> Path:
@@ -57,13 +57,10 @@ def build(stream: StreamVariant, *, title: str, no_detach: bool = False) -> list
     if extra_headers:
         fields = ",".join(f"{k}: {_escape_header_value(v)}" for k, v in extra_headers.items())
         cmd.append(f"--http-header-fields={fields}")
-    # EXPERIMENTAL: some CDNs (observed on uqload.is) reset the HLS segment connection every
-    # ~10s (TLS -10054/ECONNRESET), corrupting packets faster than ffmpeg's own HLS-level
-    # retry recovers from. reconnect_streamed extends libavformat's auto-reconnect to
-    # non-seekable streamed sources like HLS; unverified whether it actually helps here.
-    # No reconnect_delay_max override — this flag applies to every stream mpv opens, not
-    # just flaky ones, so keep ffmpeg's own default (120s) rather than capping it low.
+    # Resume dropped segments; persistent HLS connections can also trigger retries after a complete chunked reply.
     cmd.append("--stream-lavf-o=reconnect=1,reconnect_streamed=1")
+    if stream.protocol is StreamProtocol.HLS:
+        cmd.append("--demuxer-lavf-o-append=http_persistent=0")
     log = log_file()
     log.parent.mkdir(parents=True, exist_ok=True)
     cmd.append(f"--log-file={log}")
