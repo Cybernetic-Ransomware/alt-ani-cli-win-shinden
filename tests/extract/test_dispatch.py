@@ -34,7 +34,7 @@ from alt_ani_core.extract import (
     vidara,
 )
 from alt_ani_core.extract.common import CATEGORY_NO_STREAM_URL, CATEGORY_PARSER_DRIFT, ExtractError
-from alt_ani_core.models import ExtractionFailure
+from alt_ani_core.models import ExtractionFailure, StreamProtocol
 from alt_ani_core.testing import FakeTransport, make_stream
 from alt_ani_core.transport.api import DecodeError, HttpStatusError, NetworkError, TransportTimeout
 
@@ -175,18 +175,19 @@ class TestResolveDispatch:
         ):
             resolve("https://mp4upload.com/embed-abc.html", _REFERER, transport=_TRANSPORT)
 
-    def test_unknown_host_jwplayer_fails_reports_fallback_then_ytdlp_succeeds(self):
+    @pytest.mark.parametrize("unknown_host", ["unknownhost.tv", "ykfrtza.com.example"])
+    def test_unknown_host_jwplayer_fails_reports_fallback_then_ytdlp_succeeds(self, unknown_host):
         on_fallback = MagicMock()
         with (
             patch("alt_ani_core.extract.jwplayer.resolve", side_effect=ValueError("no url")),
             patch("alt_ani_core.extract.ytdlp_resolver.resolve", return_value=_STREAM),
         ):
-            result = resolve("https://unknownhost.tv/embed/abc", _REFERER, transport=_TRANSPORT, on_fallback=on_fallback)
+            result = resolve(f"https://{unknown_host}/embed/abc", _REFERER, transport=_TRANSPORT, on_fallback=on_fallback)
         assert result is _STREAM
         on_fallback.assert_called_once()
         event, host, exc_text = on_fallback.call_args[0]
         assert event == "jwplayer_fallback"
-        assert host == "unknownhost.tv"
+        assert host == unknown_host
         assert exc_text == "ValueError: no url"
 
     def test_unknown_host_both_fail_raises_no_stream_error(self):
@@ -219,6 +220,28 @@ class TestResolveDispatch:
         """JWPlayer source comes from a runtime POST /api/stream, so generic JWPlayer sees no URL."""
         assert HOST_RULES["iosbgaigo.com"] == HostRule("custom", vidara.resolve)
         assert HOST_RULES["www.iosbgaigo.com"] == HostRule("custom", vidara.resolve)
+
+    def test_ykfrtza_embed_resolves_through_vidara_api(self, fake_session, load_fixture):
+        embed = "https://ykfrtza.com/e/testfilecode"
+        body = load_fixture("vidara_stream.json")
+        session = fake_session(post=[body])
+        on_fallback = MagicMock()
+        with (
+            patch("alt_ani_core.extract.jwplayer.resolve", return_value=_STREAM) as jwplayer_resolve,
+            patch("alt_ani_core.extract.ytdlp_resolver.resolve", return_value=_STREAM) as ytdlp_resolve,
+        ):
+            stream = resolve(embed, _REFERER, transport=session.transport, on_fallback=on_fallback)
+
+        jwplayer_resolve.assert_not_called()
+        ytdlp_resolve.assert_not_called()
+        on_fallback.assert_not_called()
+        session.get.assert_not_called()
+        session.post.assert_called_once()
+        assert session.post.call_args.args == ("https://ykfrtza.com/api/stream",)
+        assert stream.default.url == body["streaming_url"]
+        assert stream.default.protocol is StreamProtocol.HLS
+        assert stream.default.headers["Origin"] == "https://ykfrtza.com"
+        assert stream.default.headers["Referer"] == embed
 
     def test_dood_yt_routes_to_dood_extractor(self):
         assert HOST_RULES["dood.yt"] == HostRule("custom", dood.resolve)
@@ -591,6 +614,7 @@ class TestResolverFamily:
             ("vidawra.cc", "vidara"),
             ("morningmarkets.art", "vidara"),
             ("iosbgaigo.com", "vidara"),
+            ("ykfrtza.com", "vidara"),
             ("streamtape.to", "streamtape"),
             ("mp4upload.com", "mp4upload"),
             ("lycoris.cafe", "lycoris"),

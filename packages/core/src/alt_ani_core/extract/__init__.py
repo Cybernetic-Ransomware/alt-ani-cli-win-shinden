@@ -109,6 +109,7 @@ HOST_RULES: dict[str, HostRule] = {
     # iosbgaigo — JWPlayer source is set from a POST /api/stream response at runtime, confirmed by live replay
     "iosbgaigo.com": HostRule("custom", vidara.resolve),
     "www.iosbgaigo.com": HostRule("custom", vidara.resolve),
+    "ykfrtza.com": HostRule("custom", vidara.resolve),
     # lycoris
     "lycoris.cafe": HostRule("custom", lycoris.resolve),
     "www.lycoris.cafe": HostRule("custom", lycoris.resolve),
