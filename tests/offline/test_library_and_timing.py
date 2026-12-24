@@ -1,3 +1,4 @@
+import sys
 import threading
 from contextlib import suppress
 from dataclasses import dataclass
@@ -19,10 +20,10 @@ from alt_ani_core.state import (
     ResourceValidator,
 )
 from alt_ani_core.storage import fs
-from alt_ani_core.transfer import TransferResult
+from alt_ani_core.transfer import TransferFailed, TransferResult
 
 from .servers import Resource, ServerState, random_body, serve
-from .support import SERIES, FakeSources, episode, make_queue, player, progressive, wait_for
+from .support import SERIES, FakeSources, GatedTransfer, episode, make_queue, player, progressive, wait_for
 
 pytestmark = pytest.mark.loopback
 
@@ -218,6 +219,26 @@ class TestExpiredUrl:
         assert ("1", True) in sources.episode.resolved
         item = state.library.get(state.queue.get(job.id).offline_item_id)
         assert (tmp_path / "library" / item.spec.locator.key).read_bytes() == body
+
+    def test_source_is_resolved_again_outside_the_failed_transfer_handler(self, tmp_path):
+        """yt-dlp records sys.exc_info(), so a handled transfer error would hide its own cause."""
+        handled: list[tuple[bool, BaseException | None]] = []
+
+        def stream(fresh: bool):
+            handled.append((fresh, sys.exception()))
+            return progressive("https://cdn.example/v.mp4")
+
+        transfer = GatedTransfer()
+        transfer.fail_with = TransferFailed("http_error", 403)
+        transfer.release.set()
+        queue, _, _ = make_queue(tmp_path, FakeSources([player("1")], {"1": stream}), transfer=transfer)
+        queue.enqueue(SERIES, [episode(1)], DownloadCriteria())
+        queue.start()
+        try:
+            wait_for(lambda: len(handled) >= 2)
+        finally:
+            queue.close()
+        assert handled[:2] == [(False, None), (True, None)]
 
 
 class _FakeEngine:
