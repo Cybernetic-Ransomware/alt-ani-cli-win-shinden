@@ -320,8 +320,11 @@ class TestHtmlResults:
         assert stream.default.protocol is protocol
 
 
-def _download_error(inner: BaseException) -> DownloadError:
-    return DownloadError("wrapped", exc_info=(type(inner), inner, None))
+_NO_FORMATS = "No video formats found!"
+
+
+def _download_error(inner: BaseException, msg: str = "wrapped") -> DownloadError:
+    return DownloadError(msg, exc_info=(type(inner), inner, None))
 
 
 @pytest.mark.unit
@@ -348,3 +351,32 @@ class TestClassifyYtdlpError:
         b = ExtractorError("b", cause=a)
         a.cause = b
         assert _classify_ytdlp_error(a) == ("unknown", None)
+
+    @pytest.mark.parametrize(
+        "inner",
+        [
+            ExtractorError(_NO_FORMATS, ie="Sibnet"),
+            ExtractorError(_NO_FORMATS, ie="Sibnet", cause=ExtractorError("x", ie="CDA")),
+            ExtractorError(_NO_FORMATS, ie="CDA", expected=True),
+            ExtractorError("This video is DRM protected", ie="CDA", expected=True),
+            ExtractorError(f"{_NO_FORMATS} Log in", ie="CDA"),
+        ],
+        ids=["other-extractor", "fields-on-two-errors", "expected", "drm", "longer-message"],
+    )
+    def test_error_other_than_plain_cda_no_formats_stays_unknown(self, inner):
+        assert _classify_ytdlp_error(_download_error(inner)) == ("unknown", None)
+
+    def test_no_formats_text_of_the_outer_error_alone_stays_unknown(self):
+        outer = _download_error(ExtractorError("x", ie="CDA"), f"[CDA] abc123: {_NO_FORMATS}")
+        assert _classify_ytdlp_error(outer) == ("unknown", None)
+
+    @pytest.mark.parametrize(
+        ("cause", "expected"),
+        [
+            (HTTPError(Response(io.BytesIO(b""), "https://e.invalid/", {}, status=403)), ("http_error", 403)),
+            (RegexNotFoundError("Unable to extract title"), ("parser_drift", None)),
+        ],
+        ids=["http-403", "parser-drift"],
+    )
+    def test_specific_cause_wins_over_cda_no_formats(self, cause, expected):
+        assert _classify_ytdlp_error(_download_error(ExtractorError(_NO_FORMATS, ie="CDA", cause=cause))) == expected
