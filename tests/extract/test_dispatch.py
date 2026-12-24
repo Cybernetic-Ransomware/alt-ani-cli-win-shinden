@@ -613,6 +613,19 @@ def _ytdlp_transport_raises(exc: Exception):
     return patch.object(YoutubeDL, "urlopen", _urlopen)
 
 
+def _ytdlp_serves(pages: dict[str, bytes], requested: list[str]):
+    """resolve() swallows the error of an unexpected request, so ``requested`` keeps it visible."""
+
+    def _urlopen(self, req, *args, **kwargs):
+        url = req if isinstance(req, str) else req.url
+        requested.append(url)
+        if url not in pages:
+            raise AssertionError("unexpected yt-dlp request")
+        return Response(io.BytesIO(pages[url]), url, {"Content-Type": "text/html; charset=utf-8"}, status=200)
+
+    return patch.object(YoutubeDL, "urlopen", _urlopen)
+
+
 def _ytdlp_http_error(status: int) -> YtdlpHTTPError:
     return YtdlpHTTPError(Response(io.BytesIO(b""), "https://example.invalid/", {}, status=status))
 
@@ -635,6 +648,19 @@ class TestRealYtdlpFailureDiagnostics:
         ):
             resolve("https://www.cda.pl/video/abc123", _REFERER, transport=_TRANSPORT)
         assert exc_info.value.failure.category == "timeout"
+
+    def test_cda_page_without_formats_is_no_stream_url(self):
+        page = b'<html><head><meta property="og:title" content="Sample"></head><body></body></html>'
+        requested: list[str] = []
+        with (
+            _ytdlp_serves({"https://www.cda.pl/video/abc123/vfilm": page}, requested),
+            pytest.raises(NoStreamError) as exc_info,
+        ):
+            resolve("https://ebd.cda.pl/800x450/abc123", _REFERER, transport=_TRANSPORT)
+        assert requested == ["https://www.cda.pl/video/abc123/vfilm"]
+        assert exc_info.value.failure == ExtractionFailure(
+            layer="ytdlp", category=CATEGORY_NO_STREAM_URL, http_status=None, used_fallback=False
+        )
 
     def test_unknown_host_keeps_primary_and_fallback_causes_separately(self):
         with (

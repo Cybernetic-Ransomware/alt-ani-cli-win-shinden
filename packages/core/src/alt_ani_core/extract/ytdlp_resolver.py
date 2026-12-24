@@ -31,7 +31,7 @@ def _cause_chain(exc: BaseException) -> list[BaseException]:
 
 def _classify_ytdlp_error(exc: BaseException) -> tuple[str, int | None]:
     from yt_dlp.networking.exceptions import HTTPError, TransportError
-    from yt_dlp.utils import RegexNotFoundError, UnsupportedError
+    from yt_dlp.utils import ExtractorError, RegexNotFoundError, UnsupportedError
 
     chain = _cause_chain(exc)
     for e in chain:
@@ -46,6 +46,12 @@ def _classify_ytdlp_error(exc: BaseException) -> tuple[str, int | None]:
         return "unsupported_host", None
     if any(isinstance(e, RegexNotFoundError) for e in chain):
         return CATEGORY_PARSER_DRIFT, None
+    # yt-dlp has no dedicated type for a page without formats, so only its exact message tells it apart
+    if any(
+        type(e) is ExtractorError and e.ie == "CDA" and e.orig_msg == "No video formats found!" and not e.expected
+        for e in chain
+    ):
+        return CATEGORY_NO_STREAM_URL, None
     return "unknown", None
 
 
