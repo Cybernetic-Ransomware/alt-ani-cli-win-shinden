@@ -20,7 +20,7 @@ from alt_ani_core.extract import (
     vidara,
     ytdlp_resolver,
 )
-from alt_ani_core.extract.common import Stream
+from alt_ani_core.extract.common import FinalExtractError, Stream
 from alt_ani_core.messages import MESSAGES as EXCEPTIONS
 from alt_ani_core.models import ExtractionFailure
 from alt_ani_core.redaction import redact_text
@@ -231,6 +231,9 @@ def resolve(
         layer = "custom" if rule.resolver else "jwplayer"
         try:
             return resolver(embed_url, referer, transport)
+        except FinalExtractError as exc:
+            ensure_live()
+            raise _failed(NoStreamError(redact_text(exc)), layer=layer, cause=exc) from exc
         except Exception as exc:
             native_exc = exc
             ensure_live()

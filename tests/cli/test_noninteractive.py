@@ -11,9 +11,12 @@ from alt_ani_cli.noninteractive import run
 from alt_ani_core import diagnostics
 from alt_ani_core.config import GUEST_AUTH, SHINDEN_API_BASE, SHINDEN_XHR_BASE, ExtractOptions
 from alt_ani_core.errors import DownloadFailedError, FilterMismatchError, IncompleteEpisodeListError, NoStreamError
-from alt_ani_core.events import HostDeferred, SourceAttemptFailed, XhrFallback
+from alt_ani_core.events import ExtractorFallback, HostDeferred, SourceAttemptFailed, XhrFallback
+from alt_ani_core.extract import HOST_RULES, HostRule, dood
 from alt_ani_core.history.sqlite import SqliteHistory
+from alt_ani_core.messages import MESSAGES
 from alt_ani_core.models import ExtractionFailure, SearchResults, SeriesHit
+from alt_ani_core.rules.health import HostState
 from alt_ani_core.services.engine import Engine
 from alt_ani_core.testing import FakeResponse, InMemoryHistory, make_stream
 from alt_ani_core.transport.api import NetworkError, TransportTimeout
@@ -105,6 +108,40 @@ class TestNoninteractiveDiagnosticsContext:
         assert (result["ok"], result["used_fallback"], result["fallback_category"]) == (False, True, "no_stream_url")
         assert "success" not in [fields["signal"] for event, fields in diag_events if event == "host_health"]
         assert "page.html" not in repr(diag_events)
+
+    @pytest.mark.parametrize("with_backup", [False, True])
+    def test_dood_embed_refusal_is_a_failure_of_that_source_only(
+        self, site, make_engine, cli_paths, console, diag_events, transport, sink, with_backup
+    ):
+        refusing, working = "https://playera.example/e/11", "https://playerb.example/e/22"
+        site.series([_EP1])
+        site.episode(_EP1, [_PLAYER_A, _PLAYER_B] if with_backup else [_PLAYER_A])
+        transport.route(refusing, "Video embed restricted for this domain")
+        transport.route(working, "$.get('/pass_md5/42-test/file')")
+        transport.route("https://playerb.example/pass_md5/42-test/file", "https://cdn.example/video")
+        engine = make_engine()
+        rule = HostRule("custom", dood.resolve)
+
+        with (
+            patch.dict(HOST_RULES, {"playera.example": rule, "playerb.example": rule}),
+            patch("yt_dlp.YoutubeDL") as ydl,
+            patch("alt_ani_cli.player.runner.play") as play,
+        ):
+            play.return_value = MagicMock(rc=0, elapsed=5.0)
+            run(options(), engine, cli_paths)
+
+        ydl.assert_not_called()
+        assert transport.urls.count(refusing) == 1
+        assert sink.of(ExtractorFallback) == []
+        assert [e.redacted_text for e in sink.of(SourceAttemptFailed)] == [MESSAGES["dood"]["embed_restricted"]]
+        result = next(fields for event, fields in diag_events if event == "resolve_result")
+        assert (result["ok"], result["layer"], result["category"]) == (False, "custom", "no_stream_url")
+        assert (result["http_status"], result["used_fallback"], result["fallback_layer"]) == (None, False, None)
+        assert "playera.example" not in [fields["host"] for event, fields in diag_events if event == "host_health"]
+        assert engine.health.state("playera.example") is HostState.UNKNOWN
+        assert play.call_count == len(engine.history.watch_entries()) == int(with_backup)
+        if with_backup:
+            assert engine.health.state("playerb.example") is HostState.HEALTHY
 
     def test_episode_selected_uses_final_episode_number_and_title(self, site, make_engine, cli_paths, console, diag_log):
         diagnostics.configure(cli_paths.diagnostics_dir)

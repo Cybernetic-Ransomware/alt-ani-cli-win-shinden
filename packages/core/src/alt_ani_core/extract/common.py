@@ -15,6 +15,10 @@ class ExtractError(ValueError):
         self.http_status = http_status
 
 
+class FinalExtractError(ExtractError):
+    """The host answered with an explicit refusal, so no fallback extractor may run; the text is shown to the user."""
+
+
 def sniff_protocol(url: str) -> StreamProtocol:
     """For hosts whose API returns a bare URL with no media type: decide from the URL path, never the query."""
     try:

@@ -4,6 +4,7 @@ from unittest.mock import call, patch
 
 import pytest
 
+from alt_ani_core.extract.common import FinalExtractError
 from alt_ani_core.extract.dood import resolve
 from alt_ani_core.models import StreamProtocol
 from alt_ani_core.transport.api import EXTRACTOR_PROFILE
@@ -25,6 +26,8 @@ $.get('/pass_md5/12/abc-DEF_9', function(data) { makePlay(data); });
 """
 
 _PAGE_NO_PASS_MD5 = "<html><body>no pass_md5 here</body></html>"
+
+_EMBED_RESTRICTED = "Video embed restricted for this domain"
 
 _PASS_MD5_RESPONSE = "https://d1.dood.video/seg"
 
@@ -80,6 +83,15 @@ class TestResolveDood:
             resolve(_EMBED, _REFERER, session.transport)
         assert session.get.call_count == 1
         assert exc_info.value.category == "parser_drift"
+        assert not isinstance(exc_info.value, FinalExtractError)
+
+    @pytest.mark.parametrize("body", [_EMBED_RESTRICTED, f"\r\n\t {_EMBED_RESTRICTED} \n"])
+    def test_embed_restriction_is_final_after_one_request(self, fake_session, body):
+        session = fake_session(get=[body])
+        with pytest.raises(FinalExtractError) as exc_info:
+            resolve(_EMBED, _REFERER, session.transport)
+        assert session.get.call_count == 1
+        assert (exc_info.value.category, exc_info.value.http_status) == ("no_stream_url", None)
 
     def test_bad_base_url_raises_before_http(self, fake_session):
         session = fake_session()
@@ -111,3 +123,10 @@ class TestResolveDoodFixture:
         assert pass_call.args == ("https://dood.example/pass_md5/42-1700000000-testhash/testfilecode",)
         assert pass_call.kwargs["headers"]["Referer"] == self._EMBED
         assert pass_call.kwargs["headers"]["X-Requested-With"] == "XMLHttpRequest"
+
+    @pytest.mark.parametrize("wrapped", [f"<!-- {_EMBED_RESTRICTED} -->", f"<script>var m = '{_EMBED_RESTRICTED}';</script>"])
+    def test_restriction_text_inside_a_working_page_is_ignored(self, fake_session, load_fixture, wrapped):
+        page = load_fixture("dood_embed.html").replace("</body>", f"{wrapped}</body>")
+        session = fake_session(get=[page, load_fixture("dood_pass_md5.txt")])
+        stream = resolve(self._EMBED, _REFERER, session.transport)
+        assert stream.default.url.startswith("https://cdn.example/stream/testfilecode~?token=testtokenAbc123&expiry=")
