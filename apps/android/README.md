@@ -1,8 +1,8 @@
 # Android app
 
 The app loads the shared engine (`packages/core`) and the JSON bridge (`app/src/main/python/alt_ani_bridge`) through
-Chaquopy and plays media through Media3. It has two tabs: [Catalog](#catalog-tab) (search → episode → playback on real
-Shinden) and Tech, the original feasibility screen that prints what works on the device. The feasibility results and
+Chaquopy and plays media through Media3. It has three tabs: [Catalog](#catalog-tab) (search → episode → playback on real
+Shinden), [Settings](#settings-tab) (preferences) and Tech, the original feasibility screen that prints what works on the device. The feasibility results and
 the D1 decision (path A) are in [ADR-0003](../../docs/adr/0003-android-feasibility.md). Nothing in CI builds or tests
 it.
 
