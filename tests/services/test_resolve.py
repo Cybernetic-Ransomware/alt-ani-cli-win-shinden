@@ -1,6 +1,10 @@
+import io
 from unittest.mock import MagicMock, call
 
 import pytest
+from yt_dlp import YoutubeDL
+from yt_dlp.networking import Response
+from yt_dlp.networking.exceptions import HTTPError
 
 from alt_ani_core import extract
 from alt_ani_core.config import ExtractOptions
@@ -611,6 +615,42 @@ class TestEmbedCache:
         assert extract_seam.call_count == 2
         assert len(exc_info.value.attempts) == 1
         assert [c.args[1] for c in diag.resolve_result.call_args_list] == [False]
+
+    def test_fresh_embed_failure_is_not_classified_by_the_stale_one(self, opened, transport, embed_seam, diag, monkeypatch):
+        page = "<html><head><title>Sample</title></head><body></body></html>"
+        stale, fresh = _EMBED_X_A, _EMBED_X_B
+        transport.route(stale.url, page)
+        transport.route(fresh.url, page)
+        requested: list[str] = []
+
+        def _urlopen(_self, req, *_args, **_kwargs):
+            url = req if isinstance(req, str) else req.url
+            requested.append(url)
+            if url == stale.url:
+                raise HTTPError(Response(io.BytesIO(b""), url, {}, status=404))
+            return Response(io.BytesIO(page.encode()), url, {"Content-Type": "text/html; charset=utf-8"}, status=200)
+
+        monkeypatch.setattr(YoutubeDL, "urlopen", _urlopen)
+        session = opened()[1]
+        _prime_cache(session, embed_seam, _PLAYER, stale)
+        embed_seam.return_value = fresh
+
+        with pytest.raises(SourcesExhaustedError) as exc_info:
+            session.resolve(_PLAYER)
+
+        embed_seam.assert_called_once()
+        assert [url for url in transport.urls if "hostx.example" in url] == [stale.url, fresh.url]
+        assert requested == [stale.url, fresh.url]
+        assert len(exc_info.value.attempts) == 1
+        diag.resolve_result.assert_called_once()
+        kwargs = diag.resolve_result.call_args.kwargs
+        assert (kwargs["layer"], kwargs["category"], kwargs["http_status"]) == ("jwplayer", "parser_drift", None)
+        assert (kwargs["fallback_layer"], kwargs["fallback_category"], kwargs["fallback_http_status"]) == (
+            "ytdlp",
+            "unsupported_host",
+            None,
+        )
+        assert diag.host_health.call_args.kwargs["signal"] == "soft"
 
     def test_failure_on_a_freshly_resolved_embed_is_not_retried(self, session, embed_seam, extract_seam):
         embed_seam.return_value = _EMBED

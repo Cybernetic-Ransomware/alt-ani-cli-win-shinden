@@ -391,33 +391,34 @@ class Attempt:
                 continue
             except TransferFailed as failed:
                 self._check(None)
-                if failed.http_status in _EXPIRED_STATUSES and not refreshed:
-                    # an expired stream URL: resolve the same source afresh and continue from the evidence
-                    refreshed = True
-                    try:
-                        stream = sources.resolve(entry, fresh=True, cancel=self.token)
-                    except (InteractionNeeded, SourceUnavailable) as exc:
-                        self._unavailable([exc])
-                    chosen = match_variant(stream, job.criteria.quality)
-                    if isinstance(chosen, NoMatch) or variant_identity(chosen) != vid:
-                        self._decide("resume.impossible", reason="variant_changed")
-                    variant = chosen
-                    replan = plan_resume(self.partial, sid, vid)
-                    if replan.step is ResumeStep.IMPOSSIBLE and not may_discard_partial(job):
-                        self._decide("resume.impossible", reason=replan.reason)
-                    resume = replan.step is ResumeStep.RESUME
-                    continue
-                self._finish(
-                    retry.transfer_outcome(
-                        failed.category,
-                        failed.http_status,
-                        network_allowed=self._network_allowed(),
-                        retry_count=job.retry_count,
+                if failed.http_status not in _EXPIRED_STATUSES or refreshed:
+                    self._finish(
+                        retry.transfer_outcome(
+                            failed.category,
+                            failed.http_status,
+                            network_allowed=self._network_allowed(),
+                            retry_count=job.retry_count,
+                        )
                     )
-                )
             except StorageError as exc:
                 self._storage_failure(exc)
-            self._finalize(series, result.media, sid, vid, result.extension)
+            else:
+                self._finalize(series, result.media, sid, vid, result.extension)
+                return
+            # an expired stream URL: resolve the same source afresh and continue from the evidence
+            refreshed = True
+            try:
+                stream = sources.resolve(entry, fresh=True, cancel=self.token)
+            except (InteractionNeeded, SourceUnavailable) as exc:
+                self._unavailable([exc])
+            chosen = match_variant(stream, job.criteria.quality)
+            if isinstance(chosen, NoMatch) or variant_identity(chosen) != vid:
+                self._decide("resume.impossible", reason="variant_changed")
+            variant = chosen
+            replan = plan_resume(self.partial, sid, vid)
+            if replan.step is ResumeStep.IMPOSSIBLE and not may_discard_partial(job):
+                self._decide("resume.impossible", reason=replan.reason)
+            resume = replan.step is ResumeStep.RESUME
 
     def _storage_failure(self, exc: StorageError) -> NoReturn:
         if exc.code == NO_SPACE:

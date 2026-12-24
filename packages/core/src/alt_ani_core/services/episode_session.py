@@ -259,16 +259,20 @@ class EpisodeSession:
                 self._engine.events.emit(HostDeferred(host=host))
                 return None
 
+            extracted: tuple[Stream, bool] | None = None
             try:
-                stream, used_fallback = self._extract(op, embed, options, cancel)
+                extracted = self._extract(op, embed, options, cancel)
             except NoStreamError:
                 if cached is None:
                     raise
                 op.check()
+            if extracted is None:
+                # outside the except block, or yt-dlp would report the stale embed's error as its own
                 embed = self._fresh_embed(op, candidate, cancel)
                 host = diagnostics.host_of_url(embed.url)
                 health.learn_label(candidate.player, host)
-                stream, used_fallback = self._extract(op, embed, options, cancel)
+                extracted = self._extract(op, embed, options, cancel)
+            stream, used_fallback = extracted
         except (NoStreamError, AntiBotError, ShindenXhrError) as exc:
             # an interrupted operation is not this source's failure: no penalty, no record, no next candidate
             op.check()
