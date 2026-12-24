@@ -34,7 +34,7 @@ solve the JS challenge and obtain a `cf_clearance` cookie.
 **Option A — FlareSolverr on the local machine:**
 
 ```powershell
-docker run -d --name flaresolverr --restart unless-stopped -p 8191:8191 ghcr.io/flaresolverr/flaresolverr
+docker run -d --name flaresolverr --restart unless-stopped -p 127.0.0.1:8191:8191 ghcr.io/flaresolverr/flaresolverr
 
 [System.Environment]::SetEnvironmentVariable("ALT_ANI_CLI_FLARESOLVERR_URL", "http://localhost:8191", "User")
 ```
@@ -63,6 +63,27 @@ uv sync --no-group dev
 `uv sync` installs `alt-ani-cli` into the project's `.venv`, not onto `PATH`. Run it from the repository with
 `uv run alt-ani-cli …`, or activate the environment first (`.venv\Scripts\Activate.ps1`) to type `alt-ani-cli`
 directly as in the examples below.
+
+### Linux
+
+```bash
+sudo apt install mpv ffmpeg   # Debian/Ubuntu
+docker run -d --name flaresolverr --restart unless-stopped -p 127.0.0.1:8191:8191 ghcr.io/flaresolverr/flaresolverr
+```
+
+Set the FlareSolverr URL permanently for the shell you use; fish does not read `~/.bashrc`:
+
+```bash
+echo 'export ALT_ANI_CLI_FLARESOLVERR_URL="http://localhost:8191"' >> ~/.bashrc   # bash
+set -Ux ALT_ANI_CLI_FLARESOLVERR_URL http://localhost:8191                        # fish
+```
+
+To run `alt-ani-cli` from any directory, link it into a directory on `PATH` (run from the repository root):
+
+```bash
+mkdir -p ~/.local/bin
+ln -s "$PWD/.venv/bin/alt-ani-cli" ~/.local/bin/alt-ani-cli
+```
 
 ## Usage
 
