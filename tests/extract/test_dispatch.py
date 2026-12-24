@@ -1,5 +1,6 @@
 """Tests for extract/__init__.py — _normalize_url and resolve() dispatch."""
 
+import base64
 import io
 from unittest.mock import MagicMock, patch
 
@@ -10,7 +11,7 @@ from yt_dlp.networking.exceptions import HTTPError as YtdlpHTTPError
 from yt_dlp.networking.exceptions import TransportError as YtdlpTransportError
 
 from alt_ani_core.cancel import CancelToken
-from alt_ani_core.config import ExtractOptions
+from alt_ani_core.config import USER_AGENT, ExtractOptions
 from alt_ani_core.errors import (
     JavaScriptRequiredError,
     NoStreamError,
@@ -36,7 +37,7 @@ from alt_ani_core.extract import (
 from alt_ani_core.extract.common import CATEGORY_NO_STREAM_URL, CATEGORY_PARSER_DRIFT, ExtractError
 from alt_ani_core.models import ExtractionFailure, StreamProtocol
 from alt_ani_core.testing import FakeTransport, make_stream
-from alt_ani_core.transport.api import DecodeError, HttpStatusError, NetworkError, TransportTimeout
+from alt_ani_core.transport.api import EXTRACTOR_PROFILE, DecodeError, HttpStatusError, NetworkError, TransportTimeout
 
 _REFERER = "https://shinden.pl/"
 _STREAM = make_stream("https://example.com/video.mp4")
@@ -175,7 +176,7 @@ class TestResolveDispatch:
         ):
             resolve("https://mp4upload.com/embed-abc.html", _REFERER, transport=_TRANSPORT)
 
-    @pytest.mark.parametrize("unknown_host", ["unknownhost.tv", "ykfrtza.com.example"])
+    @pytest.mark.parametrize("unknown_host", ["unknownhost.tv", "ykfrtza.com.example", "streamcash.to.example"])
     def test_unknown_host_jwplayer_fails_reports_fallback_then_ytdlp_succeeds(self, unknown_host):
         on_fallback = MagicMock()
         with (
@@ -242,6 +243,65 @@ class TestResolveDispatch:
         assert stream.default.protocol is StreamProtocol.HLS
         assert stream.default.headers["Origin"] == "https://ykfrtza.com"
         assert stream.default.headers["Referer"] == embed
+
+    def test_streamcash_embed_resolves_without_fallback(self, fake_session, load_fixture):
+        embed = "https://streamcash.to/embed/testvideoid"
+        session = fake_session(get=[load_fixture("streamcash_embed.html")])
+        on_fallback = MagicMock()
+        with (
+            patch("alt_ani_core.extract.jwplayer.resolve", return_value=_STREAM) as jwplayer_resolve,
+            patch("alt_ani_core.extract.ytdlp_resolver.resolve", return_value=_STREAM) as ytdlp_resolve,
+        ):
+            stream = resolve(embed, _REFERER, transport=session.transport, on_fallback=on_fallback)
+
+        jwplayer_resolve.assert_not_called()
+        ytdlp_resolve.assert_not_called()
+        on_fallback.assert_not_called()
+        session.post.assert_not_called()
+        session.transport.open.assert_called_once_with(EXTRACTOR_PROFILE)
+        session.get.assert_called_once_with(embed, headers={"Referer": _REFERER, "User-Agent": USER_AGENT})
+        assert stream.default.url == (
+            "https://cdn.example/videos/testvideoid/index.m3u8?token=testtoken0000&expires=1700000000&a=x%2fy%3D"
+        )
+        assert stream.default.protocol is StreamProtocol.HLS
+        assert stream.default.headers == {"Referer": embed, "User-Agent": USER_AGENT}
+
+    def test_streamcash_failure_falls_back_once_without_leaking_the_config(self, fake_session, load_fixture):
+        page = load_fixture("streamcash_embed.html")
+        encoded = page.split("window.__PCr='")[1].split("'")[0]
+        broken = base64.b64encode(base64.b64decode(encoded).replace(b"application/x-mpegURL", b"video/mp4")).decode()
+        session = fake_session(get=[page.replace(encoded, broken)])
+        on_fallback = MagicMock()
+        with (
+            patch("alt_ani_core.extract.jwplayer.resolve") as jwplayer_resolve,
+            patch(
+                "alt_ani_core.extract.ytdlp_resolver.resolve",
+                side_effect=ExtractError("Unsupported URL", "unsupported_host"),
+            ) as ytdlp_resolve,
+            pytest.raises(NoStreamError) as exc_info,
+        ):
+            resolve(
+                "https://streamcash.to/embed/testvideoid",
+                _REFERER,
+                transport=session.transport,
+                on_fallback=on_fallback,
+            )
+
+        session.get.assert_called_once()
+        jwplayer_resolve.assert_not_called()
+        ytdlp_resolve.assert_called_once()
+        on_fallback.assert_called_once_with(
+            "extractor_fallback", "streamcash.to", "ExtractError: streamcash: no HLS source in the player configuration"
+        )
+        assert exc_info.value.failure == ExtractionFailure(
+            layer="custom",
+            category=CATEGORY_NO_STREAM_URL,
+            used_fallback=True,
+            fallback_layer="ytdlp",
+            fallback_category="unsupported_host",
+        )
+        for text in (str(exc_info.value), str(exc_info.value.__cause__)):
+            assert not any(secret in text for secret in ("testtoken0000", "cdn.example", broken))
 
     def test_dood_yt_routes_to_dood_extractor(self):
         assert HOST_RULES["dood.yt"] == HostRule("custom", dood.resolve)
@@ -615,6 +675,8 @@ class TestResolverFamily:
             ("morningmarkets.art", "vidara"),
             ("iosbgaigo.com", "vidara"),
             ("ykfrtza.com", "vidara"),
+            ("streamcash.to", "streamcash"),
+            ("streamcash.to.example", "generic"),
             ("streamtape.to", "streamtape"),
             ("mp4upload.com", "mp4upload"),
             ("lycoris.cafe", "lycoris"),

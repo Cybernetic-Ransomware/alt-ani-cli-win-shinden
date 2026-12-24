@@ -250,7 +250,7 @@ just replay-failures "PATH_TO_LOG"  # replay resolve_result failures from a diag
 ## Supported video hosts
 
 Native extractors: mp4upload, streamtape, dood, Lycoris Cafe, Vidara/Viewdara, Playmate, Uqload, Flyf,
-streamwish/filemoon/morencius family (JWPlayer).
+Streamcash, streamwish/filemoon/morencius family (JWPlayer).
 
 CDA, sibnet, VK and pixeldrain go straight to yt-dlp, which supports them natively (CDA embed URLs are rewritten first).
 
