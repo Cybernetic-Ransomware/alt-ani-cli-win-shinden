@@ -34,7 +34,7 @@ solve the JS challenge and obtain a `cf_clearance` cookie.
 **Option A — FlareSolverr on the local machine:**
 
 ```powershell
-docker run -d --name flaresolverr --restart unless-stopped -p 8191:8191 ghcr.io/flaresolverr/flaresolverr
+docker run -d --name flaresolverr --restart unless-stopped -p 127.0.0.1:8191:8191 ghcr.io/flaresolverr/flaresolverr
 
 [System.Environment]::SetEnvironmentVariable("ALT_ANI_CLI_FLARESOLVERR_URL", "http://localhost:8191", "User")
 ```
@@ -63,6 +63,27 @@ uv sync --no-group dev
 `uv sync` installs `alt-ani-cli` into the project's `.venv`, not onto `PATH`. Run it from the repository with
 `uv run alt-ani-cli …`, or activate the environment first (`.venv\Scripts\Activate.ps1`) to type `alt-ani-cli`
 directly as in the examples below.
+
+### Linux
+
+```bash
+sudo apt install mpv ffmpeg   # Debian/Ubuntu
+docker run -d --name flaresolverr --restart unless-stopped -p 127.0.0.1:8191:8191 ghcr.io/flaresolverr/flaresolverr
+```
+
+Set the FlareSolverr URL permanently for the shell you use; fish does not read `~/.bashrc`:
+
+```bash
+echo 'export ALT_ANI_CLI_FLARESOLVERR_URL="http://localhost:8191"' >> ~/.bashrc   # bash
+set -Ux ALT_ANI_CLI_FLARESOLVERR_URL http://localhost:8191                        # fish
+```
+
+To run `alt-ani-cli` from any directory, link it into a directory on `PATH` (run from the repository root):
+
+```bash
+mkdir -p ~/.local/bin
+ln -s "$PWD/.venv/bin/alt-ani-cli" ~/.local/bin/alt-ani-cli
+```
 
 ## Usage
 
@@ -141,8 +162,10 @@ as a sliding window.
 
 Players are sorted automatically:
 
-- **Watch mode**: PL audio → JP → EN; highest resolution first
-- **Download mode**: JP audio → EN → PL; highest resolution first
+- **Watch mode**: PL audio → JP → EN
+- **Download mode**: JP audio → EN → PL
+
+Within the same audio language, PL subtitles come first, then EN, then the rest; after that the highest resolution wins.
 
 Failed players are marked with `✗` and can be retried interactively.
 
@@ -157,7 +180,8 @@ Failed players are marked with `✗` and can be retried interactively.
 
 ## Downloads
 
-Files are saved to `%USERPROFILE%\Videos\alt-ani-cli\` by default.
+Files are saved to `%USERPROFILE%\Videos\alt-ani-cli\` by default, on Linux to `alt-ani-cli` in the user's videos directory
+(`XDG_VIDEOS_DIR`, usually `~/Videos`).
 
 ## History
 
@@ -168,9 +192,10 @@ a `history.json.pre-sqlite.bak` copy is placed next to it, and entries that cann
 [ADR-0002](docs/adr/0002-core-cli-split.md#history-migration).
 
 The same file also holds state prepared for the Android client (watch progress, a download queue and an offline
-library; [ADR-0004](docs/adr/0004-local-state-model.md)). `-D` does not remove it. When a database from version
-0.3.x is upgraded, a verified copy `history.db.schema-1.<time>.bak` is written next to it first; an older version
-refuses the upgraded file, and restoring that copy is the way back.
+library; [ADR-0004](docs/adr/0004-local-state-model.md)). `-D` does not remove it. When a database with
+an older schema is upgraded, a verified copy `history.db.schema-<version>.<time>.bak` is written next to it first; a build
+with the older schema refuses the upgraded file, and restoring that copy is the way back. Release 0.3.0 kept history in
+`history.json` only.
 
 ## Development
 
@@ -184,7 +209,7 @@ A uv workspace; architecture and layer rules are described in [ADR-0002](docs/ad
 |------|------------|
 | `packages/core` | `alt-ani-core` — the engine: Shinden integration, extractors, downloads, history. No terminal, no desktop paths |
 | `apps/cli` | `alt-ani-cli-win` — this CLI: arguments, menus, mpv/VLC, paths, Polish texts |
-| `apps/android` | Android app (Catalog tab: search → episode → Media3 playback on the engine; Tech tab: diagnostics) and `alt_ani_bridge`, a JSON facade over the engine ([ADR-0003](docs/adr/0003-android-feasibility.md)); not built or tested by CI |
+| `apps/android` | Android app (Catalog tab: search → episode → Media3 playback on the engine; Settings tab: preferences; Tech tab: diagnostics) and `alt_ani_bridge`, a JSON facade over the engine ([ADR-0003](docs/adr/0003-android-feasibility.md)); not built or tested by CI |
 | `tests` | One Python suite for the workspace, including `tests/architecture` (layer rules) and `tests/bridge`; the Android Kotlin tests are run with Gradle ([apps/android/README.md](apps/android/README.md)) |
 
 One-time setup:
@@ -211,11 +236,14 @@ just replay-failures "PATH_TO_LOG"  # replay resolve_result failures from a diag
 Native extractors: mp4upload, streamtape, dood, Lycoris Cafe, Vidara/Viewdara, Playmate, Uqload, Flyf,
 streamwish/filemoon/morencius family (JWPlayer).
 
-CDA, sibnet and VK go straight to yt-dlp, which supports them natively (CDA embed URLs are rewritten first).
+CDA, sibnet, VK and pixeldrain go straight to yt-dlp, which supports them natively (CDA embed URLs are rewritten first).
 
 Lycoris Cafe embeds are resolved through the host API and expose the available direct qualities (`1080p`, `720p`, `480p`) plus `source-mkv` when the API provides it.
 
 All other hosts fall back to yt-dlp (1500+ supported sites).
+
+**Not supported: voe.sx and bysesukior.com.** Their pages expose no video URL without running JavaScript in a browser, so
+they fail fast with a clear message.
 
 **Not supported: mega.nz.** MEGA serves end-to-end encrypted files (AES-128-CTR, decryption key
 in the URL fragment), so this project cannot hand the stream directly to yt-dlp or mpv without a
@@ -242,6 +270,7 @@ Scripts in `tools/` are used during development to inspect the shinden.pl API. T
 | `tools/debug_embed.py <url>` | Scans a player JS bundle for CDN domains and HLS/token patterns — used to reverse-engineer new embed hosts |
 | `tools/replay_failed_resolvers.py <log>` | Replays `resolve_result ok=False` entries from a diagnostics session log against live hosts, showing a BEFORE/NOW comparison per case — also available as `just replay-failures <log>` |
 | `tools/check_packaging.py` | Builds both wheels and checks entry points, packaged content and a terminal-free engine in clean virtual environments — also `just package` |
+| `tools/offline_queue.py` | Tries the offline download executor by hand on throwaway data served from a local file |
 | `tools/audit_live.py` | Runs `tests/live` strictly and ends with a `LIVE AUDIT: <status>` line — also `just audit-live` |
 
 Run `uv run python tools/audit_live.py` directly when the exact exit code matters: `just` may replace it with its own on Windows.

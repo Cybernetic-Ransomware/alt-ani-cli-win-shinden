@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed
+Accepted
 
 ## Context
 
@@ -24,7 +24,7 @@ A uv workspace with two Python distributions and one host project:
 - `packages/core` — distribution `alt-ani-core`, import `alt_ani_core`. Depends on `yt-dlp` only; `curl-cffi` and
   `selectolax` are extras (`alt-ani-core[curl,selectolax]`).
 - `apps/cli` — distribution `alt-ani-cli-win`, import `alt_ani_cli`, command `alt-ani-cli` (unchanged for users).
-- `apps/android` — Gradle spike plus `alt_ani_bridge`, a JSON facade over the engine.
+- `apps/android` — the Android app (Gradle) plus `alt_ani_bridge`, a JSON facade over the engine.
 
 Tests stay in one `tests/` tree for the whole workspace: they share fixtures (fake transport, isolated paths), and
 the layer rules are enforced by import contracts and `tests/architecture`, not by where a test file lives.
@@ -45,8 +45,8 @@ alt_ani_cli            alt_ani_bridge
 
 The engine never imports the CLI, `rich`, `InquirerPy`, `argparse`, `platformdirs`, `yaml` or `subprocess`, never
 reads the environment and never prints. `curl_cffi` appears only in `transport/curl.py`, `selectolax` only in
-`dom/selectolax_backend.py`, `yt_dlp` only in `extract/ytdlp_resolver.py` and `download.py`, `sqlite3` only in
-`history/sqlite.py`. `tests/architecture/test_boundaries.py` checks all of this on the AST (so imports inside
+`dom/selectolax_backend.py`, `yt_dlp` only in `extract/ytdlp_resolver.py`, `download.py` and `transfer.py`, `sqlite3`
+only in the store modules of `history/`. `tests/architecture/test_boundaries.py` holds the exact lists and checks all of this on the AST (so imports inside
 functions count) and in a fresh interpreter; import-linter contracts in `pyproject.toml` check the layer order, and
 `tools/check_packaging.py` installs the engine wheel alone in a clean environment.
 
@@ -62,8 +62,8 @@ Kotlin threads. An `asyncio` engine would have meant rewriting every extractor w
   never contains the request URL (URLs carry tokens). yt-dlp keeps its own networking, configured only through
   `ExtractOptions`.
 - **DOM** (`dom/api.py`): `Document`/`Node` with the operations the parsers use (`css`, `css_first`, `attributes`,
-  `text`, `iter`, `next`, node identity). The backend is swappable with `dom.set_backend`; a second backend is not
-  implemented.
+  `text`, `iter`, `next`, node identity). The backend is swappable with `dom.set_backend`; the default is
+  `selectolax`, and `dom/stdlib_backend.py` serves platforms without its wheel ([ADR-0003](0003-android-feasibility.md)).
 - **Access policy**: the platform decides (`Engine.set_access(AccessConfig)`); the engine does not detect networks.
   A direct-only policy uses neither FlareSolverr nor a cached clearance. A protection page is `AccessBlockedError`.
 - **Stream model**: `Stream(variants, default_index)`; each `StreamVariant` has its own URL, headers and an explicit
