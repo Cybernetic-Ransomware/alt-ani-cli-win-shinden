@@ -59,8 +59,10 @@ Kotlin threads. An `asyncio` engine would have meant rewriting every extractor w
 
 - **Transport** (`transport/api.py`): `Transport.open(profile) -> HttpSession`; every `open()` is a new cookie jar.
   The Shinden session and extractor sessions never share cookies. Errors are `TransportError` subclasses whose text
-  never contains the request URL (URLs carry tokens). yt-dlp keeps its own networking, configured only through
-  `ExtractOptions`.
+  never contains the request URL (URLs carry tokens). `HttpResponse.url` is the address the caller passed, without
+  `params`; `final_url` is where the response came from, `params` and redirects included. Errors keep only the former
+  in `url`: a redirect target may carry tokens that redaction does not recognise, such as path segments.
+  yt-dlp keeps its own networking, configured only through `ExtractOptions`.
 - **DOM** (`dom/api.py`): `Document`/`Node` with the operations the parsers use (`css`, `css_first`, `attributes`,
   `text`, `iter`, `next`, node identity). The backend is swappable with `dom.set_backend`; the default is
   `selectolax`, and `dom/stdlib_backend.py` serves platforms without its wheel ([ADR-0003](0003-android-feasibility.md)).

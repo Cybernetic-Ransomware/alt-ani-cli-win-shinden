@@ -40,10 +40,17 @@ class HttpStatusError(TransportError):
 
 
 class HttpResponse(Protocol):
+    """``url`` is the address the caller passed, without ``params``; errors carry this one, never ``final_url``."""
+
     status_code: int
     text: str
     headers: Mapping[str, str]
     url: str
+
+    @property
+    def final_url(self) -> str:
+        """Where the response came from, ``params`` and redirects included; may hold tokens, so never log or display it."""
+        ...
 
     def json(self) -> Any: ...
 

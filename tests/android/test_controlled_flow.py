@@ -105,6 +105,14 @@ def test_the_debug_transport_never_leaves_the_controlled_hosts(server):
         session.get("http://shinden.pl/series")
 
 
+def test_the_debug_transport_reports_the_logical_url_not_the_local_server(server):
+    session = controlled_host.ControlledTransport(server.url).open(SessionProfile(name="t"))
+    found = session.get("https://shinden.pl/series", params={"search": "one piece"})
+    missing = session.get("https://controlled.test/none")
+    assert (found.status_code, found.final_url) == (200, "https://shinden.pl/series?search=one+piece")
+    assert (missing.status_code, missing.final_url) == (404, "https://controlled.test/none")
+
+
 @pytest.mark.parametrize(("storage", "kind"), [("fs", "file"), ("content", "content_uri")])
 def test_a_downloaded_episode_plays_from_the_local_target(server, tmp_path, storage, kind):
     flow = Flow(server, tmp_path, storage)

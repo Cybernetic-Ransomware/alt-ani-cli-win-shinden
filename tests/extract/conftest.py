@@ -27,14 +27,25 @@ def _fake_response(body):
     return resp
 
 
+def _replies(bodies):
+    responses = iter([_fake_response(body) for body in bodies])
+
+    def _reply(url, **_kwargs):
+        response = next(responses)
+        response.url = response.final_url = url
+        return response
+
+    return _reply
+
+
 @pytest.fixture
 def fake_session():
     """Serve bodies in call order (``str`` as ``.text``, an exception from ``raise_for_status``, else ``.json()``)."""
 
     def _install(*, get=(), post=()):
         session = MagicMock()
-        session.get.side_effect = [_fake_response(b) for b in get]
-        session.post.side_effect = [_fake_response(b) for b in post]
+        session.get.side_effect = _replies(get)
+        session.post.side_effect = _replies(post)
         session.__enter__.return_value = session
         session.__exit__.return_value = False
         session.transport = MagicMock()
