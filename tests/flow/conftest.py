@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -6,6 +7,13 @@ from .support import EP1, PLAYER, PLAYER2, SERIES_REF, FakeShinden, episode_html
 
 FIXTURES_DIR = Path(__file__).parent.parent / "fixtures" / "shinden"
 _ISLAND = '<div class="ep-players__island" data-sh-module="episode-players">'
+
+
+@pytest.fixture(autouse=True)
+def browser_open():
+    """No flow test can launch a real browser."""
+    with patch("webbrowser.open", return_value=True) as mock_open:
+        yield mock_open
 
 
 @pytest.fixture

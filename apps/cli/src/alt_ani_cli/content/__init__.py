@@ -2,7 +2,7 @@ from importlib import resources
 
 import yaml
 
-from alt_ani_core.errors import ShindenError
+from alt_ani_core.errors import ShindenError, ShindenXhrError
 from alt_ani_core.messages import MESSAGES
 from alt_ani_core.models import EpisodeListing, SearchResults
 from alt_ani_core.redaction import redact_text
@@ -45,6 +45,18 @@ def search_incomplete_text(results: SearchResults) -> str:
     if results.total is None or results.total <= shown:
         return CONTENT["progress"]["search_incomplete_no_total"].format(shown=shown, reason=reason)
     return CONTENT["progress"]["search_incomplete"].format(shown=shown, total=results.total, reason=reason)
+
+
+def access_blocked_text(number: float, exc: ShindenXhrError) -> str:
+    causes = []
+    if exc.http_status is not None and exc.http_status >= 400:
+        causes.append(f"HTTP {exc.http_status}")
+    if exc.api_code is not None:
+        causes.append(f"kod: {exc.api_code}")
+    message = CONTENT["progress"]["access_blocked"].format(number=number, reason=", ".join(causes))
+    if exc.retry_after:
+        message = f"{message} {EXCEPTIONS_PL['api']['retry_after_hint'].format(seconds=exc.retry_after)}"
+    return message
 
 
 def episodes_incomplete_text(listing: EpisodeListing) -> str:

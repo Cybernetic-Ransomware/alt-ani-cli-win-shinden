@@ -14,9 +14,15 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from alt_ani_cli import __version__, playback
+from alt_ani_cli import __version__, browser, playback
 from alt_ani_cli.args import CliOptions
-from alt_ani_cli.content import CONTENT, episodes_incomplete_text, error_text, search_incomplete_text
+from alt_ani_cli.content import (
+    CONTENT,
+    access_blocked_text,
+    episodes_incomplete_text,
+    error_text,
+    search_incomplete_text,
+)
 from alt_ani_cli.flow.state import _VIRTUAL_SCREENS, BACK, FlowState, Screen, ScreenResult, _BackSentinel
 from alt_ani_cli.paths import CliPaths
 from alt_ani_cli.player import runner as player_runner
@@ -101,8 +107,12 @@ def _prefetch_player_sources(state: FlowState) -> xhr_rules.XhrOutcome | None:
         stop = session.probe_hosts(players)
     if stop is None:
         return None
-    progress.warn(_PROG["prefetch_stopped"].format(reason=xhr_rules.stop_message(stop)))
-    return xhr_rules.xhr_outcome(stop)
+    outcome = xhr_rules.xhr_outcome(stop)
+    if outcome is xhr_rules.XhrOutcome.ACCESS_BLOCKED:
+        progress.error(access_blocked_text(session.episode.number, stop))
+    else:
+        progress.warn(_PROG["prefetch_stopped"].format(reason=xhr_rules.stop_message(stop)))
+    return outcome
 
 
 def _sorted_by_date_desc(hits: list[SeriesHit], metadata: dict[str, SeriesMetadata]) -> list[SeriesHit]:
@@ -452,8 +462,12 @@ def handle_episode_dispatch(state: FlowState) -> ScreenResult:
     elif len(players) == 1:
         return _auto_pick_player(state, players[0])
 
-    if args.show_sources and _prefetch_player_sources(state) is xhr_rules.XhrOutcome.PLAYERS_CHANGED:
-        return _reload_players(state, ep)
+    if args.show_sources:
+        outcome = _prefetch_player_sources(state)
+        if outcome is xhr_rules.XhrOutcome.PLAYERS_CHANGED:
+            return _reload_players(state, ep)
+        if outcome is xhr_rules.XhrOutcome.ACCESS_BLOCKED:
+            return Screen.ACCESS_BLOCKED
 
     return Screen.PLAYER_PICK
 
@@ -488,6 +502,10 @@ def handle_player_pick(state: FlowState) -> ScreenResult:
             source = sources.get(payload.online_id)
             diagnostics.player_selected(payload.online_id, payload.player, source.host if source else None)
             return Screen.RESOLVE_STREAM
+        if action == "browser":
+            if ep is not None:
+                browser.open_episode_page(ep)
+            continue
         # "source" — show the modal, then re-render the picker
         p = state.players[payload]
         title, body = menus.format_player_source(p, sources.get(p.online_id))
@@ -515,8 +533,12 @@ def handle_resolve_stream(state: FlowState) -> ScreenResult:
         resolved = _resolve_chosen(state, _session(state, ep), chosen)
     except ShindenXhrError as exc:
         # shared-API failure, not this player's: keep it pickable and leave any retry to the user
+        outcome = xhr_rules.xhr_outcome(exc)
+        if outcome is xhr_rules.XhrOutcome.ACCESS_BLOCKED:
+            progress.error(access_blocked_text(ep.number, exc))
+            return Screen.ACCESS_BLOCKED
         progress.error(xhr_rules.stop_message(exc))
-        if xhr_rules.xhr_outcome(exc) is xhr_rules.XhrOutcome.PLAYERS_CHANGED:
+        if outcome is xhr_rules.XhrOutcome.PLAYERS_CHANGED:
             # the shown list is stale: reload this episode's page instead of offering ids that are gone
             return _reload_players(state, ep)
         return Screen.PLAYER_PICK
@@ -527,6 +549,16 @@ def handle_resolve_stream(state: FlowState) -> ScreenResult:
     if state.quality is None and resolved.stream.labels:
         return Screen.QUALITY_PICK
     return Screen.ACTION_PICK
+
+
+def handle_access_blocked(state: FlowState) -> ScreenResult:
+    ep = state.current_ep
+    if ep is None:
+        raise AssertionError
+    if menus.select_access_blocked_action() == "browser":
+        browser.open_episode_page(ep)
+    state.pinned_player = None
+    return Screen.EPISODES_PICK
 
 
 def _fail_chosen_player(state: FlowState, ep: EpisodeRow) -> ScreenResult:
@@ -681,6 +713,7 @@ HANDLERS: dict[Screen, Callable[[FlowState], ScreenResult]] = {
     Screen.EPISODE_DISPATCH: handle_episode_dispatch,
     Screen.PLAYER_PICK: handle_player_pick,
     Screen.RESOLVE_STREAM: handle_resolve_stream,
+    Screen.ACCESS_BLOCKED: handle_access_blocked,
     Screen.QUALITY_PICK: handle_quality_pick,
     Screen.ACTION_PICK: handle_action_pick,
     Screen.RUN_ACTION: handle_run_action,

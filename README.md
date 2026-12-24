@@ -169,6 +169,21 @@ Within the same audio language, PL subtitles come first, then EN, then the rest;
 
 Failed players are marked with `✗` and can be retried interactively.
 
+The last entry of the player menu, "Otwórz odcinek w przeglądarce", opens the plain shinden.pl episode page in the
+default browser without asking the player API first. The menu then comes back; an episode opened this way is not marked as watched.
+
+### When shinden refuses the player API
+
+All players of an episode share one shinden API. When it refuses access (HTTP 401/403/429, or a protection code such as
+`turnstile`), trying another player would not help, so interactive mode stops the queue, shows the episode number, the cause
+and the requested wait when shinden sent one, and offers two choices:
+
+- **Wróć do odcinków** — the default, also on Esc; back to the episode list without another request,
+- **Otwórz odcinek w przeglądarce** — opens the episode page, then returns to the episode list.
+
+The refusal is not remembered: picking an episode again is a new attempt. The browser opens only when you choose it and gets
+only the episode page address; if it cannot be started, the address is printed instead. Non-interactive runs keep exiting with code 1.
+
 ### Environment variables
 
 | Variable | Description |
