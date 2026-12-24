@@ -24,9 +24,6 @@ class FakeResponse:
     url: str = ""
     final_url: str = field(default="", repr=False)
 
-    def __post_init__(self) -> None:
-        self.final_url = self.final_url or self.url
-
     def json(self) -> Any:
         try:
             return json_module.loads(self.text)
@@ -53,10 +50,12 @@ Outcome = FakeResponse | str | BaseException
 Reply = Outcome | Callable[[FakeRequest], Outcome]
 
 
-def _requested_url(request: FakeRequest) -> str:
-    if not request.params:
-        return request.url
-    return f"{request.url}{'&' if '?' in request.url else '?'}{urlencode(request.params)}"
+def requested_url(url: str, params: Mapping[str, Any] | None) -> str:
+    if not params:
+        return url
+    base, hash_sign, fragment = url.partition("#")
+    separator = "?" if "?" not in base else "" if base.endswith(("?", "&")) else "&"
+    return f"{base}{separator}{urlencode(params)}{hash_sign}{fragment}"
 
 
 def _materialize(reply: Reply, request: FakeRequest) -> FakeResponse:
@@ -65,8 +64,9 @@ def _materialize(reply: Reply, request: FakeRequest) -> FakeResponse:
         raise outcome
     if isinstance(outcome, str):
         outcome = FakeResponse(text=outcome)
+    final_url = outcome.final_url or requested_url(request.url, request.params)
     # a copy, because one routed response may answer several requests
-    return replace(outcome, url=outcome.url or request.url, final_url=outcome.final_url or _requested_url(request))
+    return replace(outcome, url=outcome.url or request.url, final_url=final_url)
 
 
 def _prefix(prefix: str) -> Callable[[FakeRequest], bool]:

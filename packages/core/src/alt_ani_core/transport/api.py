@@ -40,7 +40,7 @@ class HttpStatusError(TransportError):
 
 
 class HttpResponse(Protocol):
-    """``url`` is the address the caller passed, without ``params``; errors carry this one, never ``final_url``."""
+    """``url`` is the caller's address without ``params`` (Android's debug host keeps them); errors carry only this one."""
 
     status_code: int
     text: str

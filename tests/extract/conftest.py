@@ -4,6 +4,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from alt_ani_core.testing import requested_url
+
 FIXTURES_DIR = Path(__file__).parent.parent / "fixtures" / "extract"
 
 
@@ -30,9 +32,9 @@ def _fake_response(body):
 def _replies(bodies):
     responses = iter([_fake_response(body) for body in bodies])
 
-    def _reply(url, **_kwargs):
+    def _reply(url, *, params=None, **_kwargs):
         response = next(responses)
-        response.url = response.final_url = url
+        response.url, response.final_url = url, requested_url(url, params)
         return response
 
     return _reply
