@@ -115,17 +115,17 @@ class TestEpisodeDispatchFilterMiss:
         assert result is Screen.PLAYER_PICK
         assert state.players == [PLAYER, PLAYER2]
 
-    def test_filter_miss_confirm_false_returns_episodes_pick(self):
+    def test_filter_miss_confirm_false_goes_back(self):
         state = _dispatch_state(lang="xx")
         with patch("alt_ani_cli.ui.menus.confirm", return_value=False):
             result = HANDLERS[Screen.EPISODE_DISPATCH](state)
-        assert result is Screen.EPISODES_PICK
+        assert result is BACK
 
-    def test_filter_miss_confirm_none_esc_returns_episodes_pick(self):
+    def test_filter_miss_confirm_none_esc_goes_back(self):
         state = _dispatch_state(lang="xx")
         with patch("alt_ani_cli.ui.menus.confirm", return_value=None):
             result = HANDLERS[Screen.EPISODE_DISPATCH](state)
-        assert result is Screen.EPISODES_PICK
+        assert result is BACK
 
     def test_allow_fallback_skips_confirm_and_warns(self):
         state = _dispatch_state(lang="xx", allow_fallback=True)
@@ -193,11 +193,11 @@ class TestEpisodeDispatchDownloadSorting:
 
 @pytest.mark.unit
 class TestHandlePlayerPick:
-    def test_esc_returns_episodes_pick(self):
+    def test_esc_goes_back(self):
         state = make_state(ref=SERIES_REF, targets=[EP1], ep_idx=0, players=[PLAYER])
         with patch("alt_ani_cli.ui.menus.select_player_once", return_value=("back", None)):
             result = HANDLERS[Screen.PLAYER_PICK](state)
-        assert result is Screen.EPISODES_PICK
+        assert result is BACK
 
     def test_pick_returns_resolve_stream(self):
         state = make_state(ref=SERIES_REF, targets=[EP1], ep_idx=0, players=[PLAYER])
@@ -216,7 +216,7 @@ class TestHandlePlayerPick:
         ):
             result = HANDLERS[Screen.PLAYER_PICK](state)
         mock_modal.assert_called_once()
-        assert result is Screen.EPISODES_PICK
+        assert result is BACK
 
     def test_menu_and_modal_get_the_sources_known_to_the_session(self):
         state = make_state(ref=SERIES_REF, targets=[EP1], ep_idx=0, players=[PLAYER, PLAYER2], failed_ids={"102"})
@@ -743,7 +743,7 @@ class TestPlayersChangedReloadLimit:
 
             mock_warn.reset_mock()
             with patch("alt_ani_cli.ui.menus.select_player_once", return_value=("back", None)):
-                assert self._run(state, Screen.PLAYER_PICK) is Screen.EPISODES_PICK
+                assert self._run(state, Screen.PLAYER_PICK) is BACK
             with patch("alt_ani_cli.ui.menus.select_episodes", return_value=[EP1]):
                 assert self._run(state, Screen.EPISODES_PICK) is Screen.EPISODE_DISPATCH
             assert self._run(state, Screen.EPISODE_DISPATCH) is Screen.PLAYER_PICK

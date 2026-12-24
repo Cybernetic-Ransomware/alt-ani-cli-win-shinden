@@ -5,7 +5,7 @@ import pytest
 from alt_ani_cli.args import CliOptions
 from alt_ani_cli.content import CONTENT
 from alt_ani_cli.flow.handlers import HANDLERS, handle_run_action
-from alt_ani_cli.flow.state import FlowState, Screen
+from alt_ani_cli.flow.state import BACK, FlowState, Screen
 from alt_ani_core.errors import DownloadTargetError, SourcesExhaustedError
 from alt_ani_core.history.sqlite import SqliteHistory
 from alt_ani_core.models import EpisodeListing, PlayerEntry
@@ -337,13 +337,13 @@ class TestPinReset:
     def test_cancel_batch_clears_pin(self):
         state = _pin_batch_state(chosen_player=_PIN_A2)
         result, _ = run_download(state, FakeDownloads(existing={5.0}), "cancel")
-        assert result is Screen.EPISODES_PICK
+        assert result is BACK
         assert state.pinned_player is None
 
     def test_esc_from_player_pick_clears_pin(self):
         state = _pin_batch_state()
         with patch("alt_ani_cli.ui.menus.select_player_once", return_value=("back", None)):
-            assert HANDLERS[Screen.PLAYER_PICK](state) is Screen.EPISODES_PICK
+            assert HANDLERS[Screen.PLAYER_PICK](state) is BACK
         assert state.pinned_player is None
 
     def test_new_series_clears_pin(self):
@@ -356,7 +356,7 @@ class TestPinReset:
     def test_filter_mismatch_back_to_episode_pick_clears_pin(self, answer):
         state = _pin_batch_state(options=CliOptions(lang="xx"))
         state, result, _ = _pin_dispatch([_OTHER, _PIN_A2], state=state, confirm=answer)
-        assert result is Screen.EPISODES_PICK
+        assert result is BACK
         assert state.pinned_player is None
 
     def test_quality_pick_keeps_pin(self):

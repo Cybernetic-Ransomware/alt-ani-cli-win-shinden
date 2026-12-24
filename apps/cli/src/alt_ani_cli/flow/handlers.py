@@ -3,11 +3,8 @@
 Each handler receives FlowState, mutates it as needed, and returns the next
 Screen, BACK (go one step back in history), or None (exit the application).
 
-Handlers for virtual screens (FETCH_EPISODES, EPISODE_DISPATCH, RESOLVE_STREAM,
-RUN_ACTION) perform I/O or computation and always return a concrete next Screen
-(never BACK — the main loop never pushes them onto the history stack). They
-contain no UI, with one exception: EPISODE_DISPATCH shows a confirm prompt when
-player filters match nothing.
+Leaving a picked batch means BACK: EPISODES_PICK is still on the history stack,
+so returning it would duplicate the entry.
 """
 
 import time
@@ -443,7 +440,7 @@ def handle_episode_dispatch(state: FlowState) -> ScreenResult:
             use_full = menus.confirm(_M["filter_confirm"]["question"].format(filters=filters))
             if not use_full:  # False or None (ESC) → back to episode selection
                 state.pinned_player = None
-                return Screen.EPISODES_PICK
+                return BACK
     else:
         players = list(selection.candidates)
 
@@ -501,7 +498,7 @@ def handle_player_pick(state: FlowState) -> ScreenResult:
         )
         if action == "back":
             state.pinned_player = None  # leaving the batch
-            return Screen.EPISODES_PICK  # ESC → back to episode selection
+            return BACK  # EPISODES_PICK is still on the history stack
         if action == "pick":
             state.chosen_player = payload
             state.player_picked_manually = True
@@ -552,6 +549,8 @@ def handle_resolve_stream(state: FlowState) -> ScreenResult:
         return _fail_chosen_player(state, ep)
 
     state.resolved = resolved
+    if _is_watching(state):  # a resolved stream does not prove that a download works
+        state.failed_ids.discard(chosen.online_id)
     if state.quality is None and resolved.stream.labels:
         return Screen.QUALITY_PICK
     return Screen.ACTION_PICK
@@ -702,7 +701,7 @@ def handle_run_action(state: FlowState) -> ScreenResult:
             state.pinned_player = None
             state.resolved = None
             progress.warn(CONTENT["download"]["batch_cancelled"])
-            return Screen.EPISODES_PICK
+            return BACK
         if downloaded:
             diagnostics.download_result(host, ok=True, exc=None)
         else:

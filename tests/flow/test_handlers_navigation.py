@@ -8,7 +8,7 @@ from alt_ani_cli import __version__
 from alt_ani_cli.args import CliOptions
 from alt_ani_cli.content import CONTENT, search_incomplete_text
 from alt_ani_cli.flow.handlers import HANDLERS, _prefetch_series_metadata, _sorted_by_date_desc
-from alt_ani_cli.flow.state import Screen, _BackSentinel
+from alt_ani_cli.flow.state import BACK, Screen, _BackSentinel
 from alt_ani_core.errors import ShindenError
 from alt_ani_core.models import EpisodeListing, RelatedSeries, SearchResults, SeriesHit, SeriesMetadata, SeriesRef
 from alt_ani_core.transport.api import NetworkError
@@ -741,7 +741,7 @@ class TestEpisodeArgConsumedOnce:
             patch("alt_ani_cli.ui.progress.warn"),
         ):
             result = HANDLERS[Screen.RUN_ACTION](ready)
-        assert result is Screen.EPISODES_PICK
+        assert result is BACK
         assert ready.overwrite_existing_batch is False
         assert ready.engine.history.download_calls == []
         assert fake.outcomes == [("kept", 4.0)]
@@ -762,7 +762,7 @@ class TestEpisodeArgConsumedOnce:
         HANDLERS[Screen.EPISODES_PICK](state)
         state.players = [PLAYER, PLAYER2]
         with patch("alt_ani_cli.ui.menus.select_player_once", return_value=("back", None)):
-            assert HANDLERS[Screen.PLAYER_PICK](state) is Screen.EPISODES_PICK
+            assert HANDLERS[Screen.PLAYER_PICK](state) is BACK
         with patch("alt_ani_cli.ui.menus.select_episodes", return_value=None) as mock_sel:
             HANDLERS[Screen.EPISODES_PICK](state)
         mock_sel.assert_called_once()

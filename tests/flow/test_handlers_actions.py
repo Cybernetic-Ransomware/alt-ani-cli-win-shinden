@@ -5,7 +5,7 @@ import pytest
 from alt_ani_cli.args import CliOptions
 from alt_ani_cli.content import CONTENT, EXCEPTIONS_PL
 from alt_ani_cli.flow.handlers import HANDLERS, handle_run_action
-from alt_ani_cli.flow.state import Screen
+from alt_ani_cli.flow.state import BACK, Screen
 from alt_ani_cli.player.runner import PlayResult
 from alt_ani_core.errors import DownloadFailedError, DownloadTargetError
 from alt_ani_core.models import EpisodeListing
@@ -518,7 +518,7 @@ class TestRunActionExistingFile:
         state = batch_state([EP4, EP5, EP6])
         fake = FakeDownloads(existing={4.0})
         result, _ = run_download(state, fake, "cancel")
-        assert result is Screen.EPISODES_PICK
+        assert result is BACK
         assert fake.outcomes == [("kept", 4.0)]
         assert state.engine.history.download_calls == []
         assert state.downloaded_eps == set()
