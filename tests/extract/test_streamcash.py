@@ -18,6 +18,7 @@ _AD_BLOCKS = (
     f"<script>window.__adCfg='{_AD_CONFIG}';</script>\n"
     '<script>var ad={file:"https://ads.example/ad/index.m3u8"};</script>\n'
 )
+_AD_PLAYER = f"<script>window.__PCr='{_AD_CONFIG}';</script>"
 
 
 def _page(config: object) -> str:
@@ -37,6 +38,23 @@ class TestResolveStreamcash:
         assert "ads.example" in html
         stream = resolve(_EMBED, _REFERER, fake_session(get=[html]).transport)
         assert stream.default.url.startswith("https://cdn.example/videos/testvideoid/index.m3u8?")
+
+    @pytest.mark.parametrize("wrapper", ["<!-- {} -->", "<template><div>{}</div></template>", "<noscript>{}</noscript>"])
+    def test_inert_player_config_is_ignored(self, fake_session, load_fixture, wrapper):
+        inert = wrapper.format(_AD_PLAYER)
+        html = load_fixture("streamcash_embed.html").replace("<body>", f"<body>{inert}")
+        session = fake_session(get=[html, inert])
+
+        stream = resolve(_EMBED, _REFERER, session.transport)
+        assert stream.default.url.startswith("https://cdn.example/videos/testvideoid/index.m3u8?")
+        with pytest.raises(ExtractError) as exc_info:
+            resolve(_EMBED, _REFERER, session.transport)
+        assert exc_info.value.category == CATEGORY_PARSER_DRIFT
+
+    def test_explicit_port_upper_case_suffix_and_encoded_query_are_kept(self, fake_session):
+        url = "https://cdn.example:8443/v/INDEX.M3U8?b=%00%20&a=x%2fy"
+        stream = resolve(_EMBED, _REFERER, fake_session(get=[_page({**_HLS, "src": url})]).transport)
+        assert stream.default.url == url
 
     @pytest.mark.parametrize(
         "html",
@@ -62,6 +80,13 @@ class TestResolveStreamcash:
             pytest.param({**_HLS, "src": "ftp://cdn.example/v/index.m3u8"}, id="not-http"),
             pytest.param({**_HLS, "src": "https://[cdn.example/v/index.m3u8"}, id="malformed-url"),
             pytest.param({**_HLS, "src": f"{_EMBED}?next=index.m3u8"}, id="embed-page-with-m3u8-in-query"),
+            pytest.param({**_HLS, "src": "https://cdn.example/hls/player.html"}, id="html-in-hls-directory"),
+            pytest.param({**_HLS, "src": "https://cdn.example/index.m3u8.html"}, id="m3u8-inside-html-name"),
+            pytest.param({**_HLS, "src": "https://cdn.example/hls/manifest.mpd"}, id="dash-in-hls-directory"),
+            pytest.param({**_HLS, "src": "https://cdn.example:bad/index.m3u8"}, id="port-not-a-number"),
+            pytest.param({**_HLS, "src": "https://cdn.example:70000/index.m3u8"}, id="port-out-of-range"),
+            pytest.param({**_HLS, "src": "https://cdn.example/index.m3u8?x=\x00"}, id="raw-nul"),
+            pytest.param({**_HLS, "src": "https://cdn.example/index.m3u8?x=a b"}, id="raw-space"),
         ],
     )
     def test_config_without_usable_source_is_no_stream_url(self, fake_session, config):
