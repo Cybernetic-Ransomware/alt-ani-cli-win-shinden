@@ -549,6 +549,8 @@ def handle_resolve_stream(state: FlowState) -> ScreenResult:
         return _fail_chosen_player(state, ep)
 
     state.resolved = resolved
+    if _is_watching(state):  # a resolved stream does not prove that a download works
+        state.failed_ids.discard(chosen.online_id)
     if state.quality is None and resolved.stream.labels:
         return Screen.QUALITY_PICK
     return Screen.ACTION_PICK

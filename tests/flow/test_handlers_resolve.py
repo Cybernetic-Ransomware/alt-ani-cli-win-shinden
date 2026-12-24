@@ -122,6 +122,28 @@ class TestHandleResolveStream:
         assert state.ep_idx == 1
         mock_warn.assert_called_once_with(_PROG["no_player_worked"].format(number=1.0))
 
+    def test_success_while_watching_unmarks_only_the_chosen_source(self):
+        ids = {PLAYER.online_id, PLAYER2.online_id}
+        state = _resolve_state(failed_ids=set(ids), expired_ids=set(ids))
+        assert HANDLERS[Screen.RESOLVE_STREAM](state) is Screen.ACTION_PICK
+        assert state.failed_ids == {PLAYER2.online_id}
+        assert state.expired_ids == ids
+
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"options": CliOptions(download=True)},
+            {"options": CliOptions(debug=True)},
+            {"episode_action": "download"},
+            {"episode_action": "debug"},
+        ],
+        ids=["download-flag", "debug-flag", "download", "debug"],
+    )
+    def test_success_keeps_the_failure_mark_unless_watching(self, fields):
+        state = _resolve_state(failed_ids={PLAYER.online_id}, **fields)
+        assert HANDLERS[Screen.RESOLVE_STREAM](state) is Screen.ACTION_PICK
+        assert state.failed_ids == {PLAYER.online_id}
+
     def test_without_episode_or_player_is_a_programming_error(self):
         with pytest.raises(AssertionError):
             HANDLERS[Screen.RESOLVE_STREAM](_resolve_state(chosen_player=None))

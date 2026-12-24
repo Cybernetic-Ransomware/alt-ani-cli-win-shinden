@@ -3,6 +3,7 @@ from unittest.mock import patch
 import pytest
 
 from alt_ani_cli.args import CliOptions
+from alt_ani_cli.content import CONTENT
 from alt_ani_cli.flow import handlers
 from alt_ani_cli.flow.handlers import HANDLERS, run_interactive
 from alt_ani_cli.flow.state import BACK, FlowState, Screen
@@ -11,6 +12,7 @@ from alt_ani_core.errors import NoStreamError
 from alt_ani_core.events import SourceAttemptFailed
 from alt_ani_core.models import EpisodeListing
 from alt_ani_core.rules.health import HostState
+from alt_ani_core.testing import make_stream
 
 from .support import (
     EMBED,
@@ -19,6 +21,7 @@ from .support import (
     PAGE_EP,
     PLAYER,
     PLAYER2,
+    PLAYER3,
     SERIES_REF,
     STREAM,
     FakeDownloads,
@@ -32,6 +35,7 @@ from .support import (
 _EXTRACT = "alt_ani_core.services.episode_session.extract.resolve"
 _SEARCH_URL = "https://shinden.pl/series"
 _TOKEN = "TG9vcEVwaXNvZGVUb2tlbg=="
+_LABELLED_STREAM = make_stream(STREAM.default.url, qualities={"720p": "https://cdn.example.com/720.m3u8"}, ext="m3u8")
 
 
 @pytest.mark.unit
@@ -378,6 +382,74 @@ class TestBackToTheEpisodeList:
         assert shinden.page_gets(PAGE_EP) == returns
         assert shinden.page_gets(EP2) == 0
         assert engine.history.watch_entries() == engine.history.download_entries() == []
+
+
+@pytest.mark.unit
+class TestSourceRetryInTheLoop:
+    @pytest.fixture
+    def run(self, make_engine, cli_paths, shinden):
+        def _run(picks, extracted, embeds):
+            shinden.episode(PAGE_EP, episode_html([PLAYER, PLAYER2, PLAYER3][: len({p.online_id for p in picks})]))
+            for player in (PLAYER, PLAYER2, PLAYER3):
+                shinden.player(player)
+            engine = make_engine(xhr_backend="api4")
+            answers = iter([*(("pick", player) for player in picks), ("back", None)])
+            marked: list[set[str]] = []
+
+            def pick_player(_players, *, failed, **_kw):
+                marked.append(set(failed))
+                return next(answers)
+
+            with (
+                patch("alt_ani_cli.ui.progress.spinner", noop_spinner),
+                patch("alt_ani_cli.ui.progress.warn") as mock_warn,
+                patch("alt_ani_core.shinden.series.list_episodes", return_value=EpisodeListing(SERIES_REF, [PAGE_EP])),
+                patch("alt_ani_cli.ui.menus.select_episodes", side_effect=[[PAGE_EP], None, _AskedAgain()]),
+                patch("alt_ani_cli.ui.menus.select_player_once", side_effect=pick_player),
+                patch("alt_ani_cli.ui.menus.select_quality", return_value=None),
+                patch("alt_ani_cli.ui.menus.select_action", return_value=None),
+                patch("alt_ani_cli.ui.menus.select_sources_exhausted_action", return_value=None) as mock_exhausted,
+                patch("alt_ani_cli.ui.menus.select_start_mode", return_value=None),
+                patch(_EXTRACT, side_effect=extracted) as mock_extract,
+            ):
+                run_interactive(CliOptions(url="https://shinden.pl/series/1-fate"), engine, cli_paths)
+
+            assert mock_extract.call_count == len(extracted)
+            assert shinden.xhr_ids("player_show") == [player.online_id for player in embeds]
+            assert engine.history.watch_entries() == engine.history.download_entries() == []
+            return marked, [call.args[0] for call in mock_warn.call_args_list], mock_exhausted
+
+        return _run
+
+    @staticmethod
+    def _failed_warning(player):
+        return CONTENT["progress"]["player_failed_short"].format(player=repr(player.player))
+
+    @pytest.mark.parametrize("stream", [STREAM, _LABELLED_STREAM], ids=["esc-from-action", "esc-from-quality"])
+    def test_successful_retry_clears_the_failure(self, run, stream):
+        dead = NoStreamError("dead")
+        marked, warnings, mock_exhausted = run([PLAYER, PLAYER, PLAYER2], [dead, stream, dead], embeds=[PLAYER, PLAYER2])
+        assert marked == [set(), {PLAYER.online_id}, set(), {PLAYER2.online_id}]
+        assert warnings == [self._failed_warning(PLAYER), self._failed_warning(PLAYER2)]
+        mock_exhausted.assert_not_called()
+
+    def test_failing_again_after_a_successful_retry_exhausts_the_sources(self, run):
+        """The last pick extracts twice: once on the cached embed, once on the fresh one the session then fetches."""
+        dead = NoStreamError("dead")
+        marked, _, mock_exhausted = run(
+            [PLAYER, PLAYER, PLAYER2, PLAYER], [dead, STREAM, dead, dead, dead], embeds=[PLAYER, PLAYER2, PLAYER]
+        )
+        assert marked == [set(), {PLAYER.online_id}, set(), {PLAYER2.online_id}]
+        mock_exhausted.assert_called_once_with(offer_skip=False)
+
+    def test_successful_retry_keeps_the_marks_of_other_sources(self, run):
+        dead = NoStreamError("dead")
+        marked, _, mock_exhausted = run(
+            [PLAYER2, PLAYER, PLAYER, PLAYER3], [dead, dead, STREAM, dead], embeds=[PLAYER2, PLAYER, PLAYER3]
+        )
+        other = PLAYER2.online_id
+        assert marked == [set(), {other}, {other, PLAYER.online_id}, {other}, {other, PLAYER3.online_id}]
+        mock_exhausted.assert_not_called()
 
 
 def _screen_of(prompt: str) -> str:
