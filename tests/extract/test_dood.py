@@ -1,12 +1,15 @@
 """Tests for extract/dood.py — stream URL resolver."""
 
+import traceback
 from unittest.mock import call, patch
 
 import pytest
 
-from alt_ani_core.extract.common import FinalExtractError
+from alt_ani_core.config import USER_AGENT
+from alt_ani_core.extract.common import CATEGORY_PARSER_DRIFT, ExtractError, FinalExtractError
 from alt_ani_core.extract.dood import resolve
 from alt_ani_core.models import StreamProtocol
+from alt_ani_core.testing import FakeResponse, FakeTransport
 from alt_ani_core.transport.api import EXTRACTOR_PROFILE
 
 _EMBED = "https://dood.la/e/xyz"
@@ -130,3 +133,111 @@ class TestResolveDoodFixture:
         session = fake_session(get=[page, load_fixture("dood_pass_md5.txt")])
         stream = resolve(self._EMBED, _REFERER, session.transport)
         assert stream.default.url.startswith("https://cdn.example/stream/testfilecode~?token=testtokenAbc123&expiry=")
+
+
+_REDIRECTED_EMBED = "https://a.example/e/testfilecode?sig=EMBED_SECRET"
+_SECRETS = ("PATH_SECRET", "QUERY_SECRET", "FRAGMENT_SECRET", "USER_SECRET", "PORT_SECRET", "HOST_SECRET")
+
+
+@pytest.mark.unit
+class TestResolveDoodAfterRedirect:
+    def _resolve(self, load_fixture, embed, final_url, *, pass_final_url=""):
+        transport = FakeTransport().script(
+            FakeResponse(load_fixture("dood_embed.html"), final_url=final_url),
+            FakeResponse(load_fixture("dood_pass_md5.txt"), final_url=pass_final_url),
+        )
+        with patch("alt_ani_core.extract.dood.time.time", return_value=1700000000.0):
+            return resolve(embed, _REFERER, transport), transport
+
+    def _assert_contract(self, stream, transport, *, embed, origin, pass_referer):
+        embed_request, pass_request = transport.requests
+        assert (embed_request.method, embed_request.url) == ("GET", embed)
+        assert embed_request.headers == {"Referer": _REFERER, "User-Agent": USER_AGENT}
+        assert (pass_request.method, pass_request.url) == (
+            "GET",
+            f"{origin}/pass_md5/42-1700000000-testhash/testfilecode",
+        )
+        assert pass_request.headers == {
+            "Referer": pass_referer,
+            "User-Agent": USER_AGENT,
+            "X-Requested-With": "XMLHttpRequest",
+        }
+        assert [session.profile for session in transport.sessions] == [EXTRACTOR_PROFILE]
+        (variant,) = stream.variants
+        assert variant.url == "https://cdn.example/stream/testfilecode~?token=testtokenAbc123&expiry=1700000000000"
+        assert variant.headers == {"Referer": f"{origin}/", "User-Agent": USER_AGENT}
+        assert (variant.protocol, variant.container) == (StreamProtocol.PROGRESSIVE, "mp4")
+
+    @pytest.mark.parametrize(
+        ("embed", "final_url", "origin"),
+        [
+            pytest.param(_REDIRECTED_EMBED, "https://a.example/player/v2/index.html", "https://a.example", id="new-directory"),
+            pytest.param(_REDIRECTED_EMBED, "https://b.example/e/testfilecode", "https://b.example", id="new-host"),
+            pytest.param(
+                "http://a.example/e/testfilecode",
+                "https://a.example:8443/e/testfilecode",
+                "https://a.example:8443",
+                id="scheme-port",
+            ),
+            pytest.param(
+                _REDIRECTED_EMBED, "http://[2001:db8::1]:8080/e/testfilecode", "http://[2001:db8::1]:8080", id="ipv6-port"
+            ),
+            pytest.param(
+                _REDIRECTED_EMBED,
+                "https://b.example/PATH_SECRET/x?sig=QUERY_SECRET&u=https://c.example/#FRAGMENT_SECRET",
+                "https://b.example",
+                id="secrets",
+            ),
+            pytest.param(_REDIRECTED_EMBED, "https://b.example?sig=QUERY_SECRET", "https://b.example", id="query-without-path"),
+        ],
+    )
+    def test_final_origin_replaces_the_embed_address(self, load_fixture, embed, final_url, origin):
+        stream, transport = self._resolve(load_fixture, embed, final_url)
+        self._assert_contract(stream, transport, embed=embed, origin=origin, pass_referer=f"{origin}/")
+
+    def test_unchanged_address_keeps_the_embed_url_as_referer(self, load_fixture):
+        stream, transport = self._resolve(load_fixture, _REDIRECTED_EMBED, _REDIRECTED_EMBED)
+        self._assert_contract(
+            stream, transport, embed=_REDIRECTED_EMBED, origin="https://a.example", pass_referer=_REDIRECTED_EMBED
+        )
+
+    @pytest.mark.parametrize(
+        ("final_url", "origin", "pass_referer"),
+        [
+            (_REDIRECTED_EMBED, "https://a.example", _REDIRECTED_EMBED),
+            ("https://b.example/e/testfilecode", "https://b.example", "https://b.example/"),
+        ],
+        ids=["embed-not-redirected", "embed-redirected"],
+    )
+    def test_redirect_of_the_second_request_does_not_change_the_origin(self, load_fixture, final_url, origin, pass_referer):
+        stream, transport = self._resolve(
+            load_fixture, _REDIRECTED_EMBED, final_url, pass_final_url="https://c.example/other/pass?sig=QUERY_SECRET"
+        )
+        self._assert_contract(stream, transport, embed=_REDIRECTED_EMBED, origin=origin, pass_referer=pass_referer)
+
+    @pytest.mark.parametrize(
+        "final_url",
+        [
+            pytest.param("ftp://b.example/PATH_SECRET", id="scheme"),
+            pytest.param("https:///PATH_SECRET", id="no-host"),
+            pytest.param("https://:8443/PATH_SECRET", id="port-without-host"),
+            pytest.param("https://b.example:PORT_SECRET/e", id="port-not-a-number"),
+            pytest.param("https://b.example:99999/PATH_SECRET", id="port-out-of-range"),
+            pytest.param("https://USER_SECRET:pw@b.example/e", id="credentials"),
+            pytest.param("https://@b.example/PATH_SECRET", id="empty-credentials"),
+            pytest.param("https://[::1/PATH_SECRET", id="broken-ipv6"),
+            pytest.param("https://HOST_SECRET\u2100.example/e", id="host-changed-by-nfkc"),
+        ],
+    )
+    def test_unusable_final_address_stops_before_the_second_request(self, load_fixture, final_url):
+        transport = FakeTransport().script(FakeResponse(load_fixture("dood_embed.html"), final_url=final_url))
+        with pytest.raises(ExtractError, match="dood") as exc_info:
+            resolve(_REDIRECTED_EMBED, _REFERER, transport)
+        err = exc_info.value
+        assert transport.urls == [_REDIRECTED_EMBED]
+        assert (err.category, err.http_status) == (CATEGORY_PARSER_DRIFT, None)
+        assert not isinstance(err, FinalExtractError)
+        # urllib puts the host or port into its own message, so it must not stay reachable from the error
+        assert err.__cause__ is None and err.__context__ is None
+        shown = str(err) + repr(err) + "".join(traceback.format_exception(err))
+        assert [s for s in (*_SECRETS, final_url) if s in shown] == []

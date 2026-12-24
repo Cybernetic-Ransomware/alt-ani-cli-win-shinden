@@ -404,8 +404,9 @@ class TestDoodEmbedRestriction:
     _URL = "https://dood.yt/e/testfilecode?token=SECRET"
     _BODY = "Video embed restricted for this domain"
 
-    def test_refusal_ends_the_attempt_without_any_fallback(self):
-        transport = FakeTransport().script(self._BODY)
+    @pytest.mark.parametrize("final_url", ["", "https://b.example/SECRET?sig=SECRET#SECRET"], ids=["direct", "redirected"])
+    def test_refusal_ends_the_attempt_without_any_fallback(self, final_url):
+        transport = FakeTransport().script(FakeResponse(self._BODY, final_url=final_url))
         on_fallback = MagicMock()
         with (
             patch("alt_ani_core.extract.ytdlp_resolver.resolve") as mock_ytdlp,
@@ -430,7 +431,34 @@ class TestDoodEmbedRestriction:
         assert isinstance(err.__cause__, FinalExtractError)
         assert str(err) == MESSAGES["dood"]["embed_restricted"]
         for text in (str(err), str(err.__cause__)):
-            assert not any(leak in text for leak in ("testfilecode", "SECRET", self._BODY))
+            assert not any(leak in text for leak in ("testfilecode", "SECRET", "b.example", self._BODY))
+
+    @pytest.mark.parametrize(
+        ("body", "final_url"),
+        [
+            ("<html>nothing here</html>", "https://b.example/SECRET?sig=SECRET#SECRET"),
+            ("$.get('/pass_md5/1/abc')", "https://b.example:SECRET/e"),
+        ],
+        ids=["unrecognised-page", "unusable-final-address"],
+    )
+    def test_other_failures_after_a_redirect_still_fall_back(self, body, final_url):
+        transport = FakeTransport().script(FakeResponse(body, final_url=final_url))
+        on_fallback = MagicMock()
+        with (
+            patch("alt_ani_core.extract.ytdlp_resolver.resolve", side_effect=Exception("nope")) as mock_ytdlp,
+            pytest.raises(NoStreamError) as exc_info,
+        ):
+            resolve(self._URL, _REFERER, transport=transport, on_fallback=on_fallback)
+
+        assert transport.urls == [self._URL]
+        mock_ytdlp.assert_called_once_with(self._URL, _REFERER, None)
+        on_fallback.assert_called_once()
+        event, host, exc_text = on_fallback.call_args.args
+        assert (event, host) == ("extractor_fallback", "dood.yt")
+        failure = exc_info.value.failure
+        assert (failure.layer, failure.category, failure.used_fallback) == ("custom", CATEGORY_PARSER_DRIFT, True)
+        for text in (exc_text, str(exc_info.value), str(exc_info.value.__cause__).replace(repr(self._URL), "")):
+            assert not any(leak in text for leak in ("SECRET", "b.example"))
 
     def test_cancel_during_the_refused_request_wins_over_the_refusal(self):
         cancel = CancelToken()
