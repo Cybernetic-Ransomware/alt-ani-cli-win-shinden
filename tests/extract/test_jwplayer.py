@@ -1,10 +1,12 @@
 """Tests for Dean Edwards p,a,c,k,e,d packer decoder in jwplayer extractor."""
 
+import traceback
+
 import pytest
 
 from alt_ani_core.config import USER_AGENT
 from alt_ani_core.extract.common import CATEGORY_PARSER_DRIFT, ExtractError
-from alt_ani_core.extract.jwplayer import _best_hls_url, _decode_base_n, _normalize_stream_url, resolve, unpack_packer
+from alt_ani_core.extract.jwplayer import _best_hls_url, _decode_base_n, resolve, unpack_packer
 from alt_ani_core.models import StreamProtocol
 from alt_ani_core.testing import FakeResponse, FakeTransport
 from alt_ani_core.transport.api import EXTRACTOR_PROFILE
@@ -104,21 +106,6 @@ class TestBestHlsUrl:
 
     def test_none_when_no_hls_key(self, fake_session):
         assert _best_hls_url("no hls here") is None
-
-
-@pytest.mark.unit
-class TestNormalizeStreamUrl:
-    def test_unescapes_json_escaped_slashes(self, fake_session):
-        url = _normalize_stream_url(r"https:\/\/cdn.example\/foo.m3u8", "https://morencius.com/embed/abc")
-        assert url == "https://cdn.example/foo.m3u8"
-
-    def test_resolves_relative_path_against_embed_url(self, fake_session):
-        url = _normalize_stream_url(r"\/foo\/master.m3u8", "https://morencius.com/embed/abc")
-        assert url == "https://morencius.com/foo/master.m3u8"
-
-    def test_absolute_url_without_escaping_is_unchanged(self, fake_session):
-        url = _normalize_stream_url("https://cdn.example/foo.m3u8", "https://morencius.com/embed/abc")
-        assert url == "https://cdn.example/foo.m3u8"
 
 
 _EMBED = "https://morencius.com/embed/uwpbf2bnjip9"
@@ -306,6 +293,27 @@ class TestResolveAfterRedirect:
         (request,) = transport.requests
         assert (request.method, request.url) == ("GET", _REDIRECTED_EMBED)
         assert request.headers == {"Referer": _REFERER, "User-Agent": USER_AGENT, "Accept": "text/html,*/*;q=0.9"}
+
+    @pytest.mark.parametrize(
+        ("body", "final_url"),
+        [
+            ('sources: [{file:"#preview.mp4"}]', f"{_FINAL}?sig=FINAL_SECRET"),
+            ('"hls4":"#master.m3u8"', f"{_FINAL}?sig=FINAL_SECRET"),
+            ('var cfg = {file: "/media/archive/episode-006.mp4"};', "https://user:FINAL_SECRET@b.example/player"),
+        ],
+        ids=["sources-fragment", "hls-fragment", "file-inherited-login"],
+    )
+    def test_source_that_would_inherit_final_url_secrets_is_parser_drift(self, body, final_url):
+        with pytest.raises(ExtractError) as exc_info:
+            resolve(_REDIRECTED_EMBED, _REFERER, FakeTransport().script(FakeResponse(body, final_url=final_url)))
+        assert exc_info.value.category == CATEGORY_PARSER_DRIFT
+        shown = "".join(traceback.format_exception(exc_info.value))
+        assert "FINAL_SECRET" not in shown and "b.example" not in shown
+
+    def test_rejected_source_is_not_replaced_by_a_later_one(self):
+        body = 'sources: [{file:"#main.mp4"}], "hls4":"https://cdn.example/other/master.m3u8"'
+        with pytest.raises(ExtractError):
+            resolve(_REDIRECTED_EMBED, _REFERER, FakeTransport().script(body))
 
     def test_page_without_a_source_is_parser_drift_and_hides_the_final_url(self):
         reply = FakeResponse("<html>nothing here</html>", final_url=f"{_FINAL}?sig=FINAL_SECRET#fragment")

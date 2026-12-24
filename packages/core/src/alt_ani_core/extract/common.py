@@ -1,4 +1,4 @@
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from alt_ani_core.models import Stream as Stream
 from alt_ani_core.models import StreamProtocol as StreamProtocol
@@ -17,6 +17,24 @@ class ExtractError(ValueError):
 
 class FinalExtractError(ExtractError):
     """The host answered with an explicit refusal, so no fallback extractor may run; the text is shown to the user."""
+
+
+def normalize_stream_url(url: str, document_url: str) -> str | None:
+    """Absolute HTTP(S) address of a URL taken from a document; None if unusable or if it would carry login data."""
+    reference = url.replace(r"\/", "/").strip()
+    try:
+        own = urlsplit(reference)
+        # urljoin would answer such a reference with the document address, its query included
+        if not (own.netloc or own.path or own.query):
+            return None
+        resolved = urljoin(document_url, reference)
+        parts = urlsplit(resolved)
+        _ = parts.port  # raises ValueError for a malformed port
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+        return None
+    return resolved
 
 
 def sniff_protocol(url: str) -> StreamProtocol:

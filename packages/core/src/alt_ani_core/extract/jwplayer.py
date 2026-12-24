@@ -6,13 +6,13 @@ direct video URL.  Also handles Dean Edwards p,a,c,k,e,d packed scripts.
 """
 
 import re
-from urllib.parse import urljoin
 
 from alt_ani_core.config import USER_AGENT
 from alt_ani_core.extract.common import (
     CATEGORY_PARSER_DRIFT,
     ExtractError,
     Stream,
+    normalize_stream_url,
     single_stream,
     sniff_protocol,
 )
@@ -81,11 +81,6 @@ def unpack_packer(html: str) -> str:
     return html + "\n" + decoded
 
 
-def _normalize_stream_url(url: str, base_url: str) -> str:
-    """Unescape JSON-escaped slashes (\\/) and resolve relative URLs against the document URL."""
-    return urljoin(base_url, url.replace(r"\/", "/"))
-
-
 def _best_hls_url(html: str) -> str | None:
     found: dict[str, str] = {}
     for m in _HLS_RE.finditer(html):
@@ -110,20 +105,16 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
 
     html = unpack_packer(resp.text)
 
-    m = _SOURCES_RE.search(html)
-    if m:
-        url = _normalize_stream_url(m.group(1), resp.final_url)
-        return single_stream(url, {"Referer": embed_url, "User-Agent": USER_AGENT}, sniff_protocol(url))
+    protocol = None
+    if m := _SOURCES_RE.search(html):
+        source = m.group(1)
+    elif source := _best_hls_url(html):
+        protocol = StreamProtocol.HLS
+    elif m := _FILE_RE.search(html):
+        source = m.group(1)
 
-    hls_url = _best_hls_url(html)
-    if hls_url:
-        return single_stream(
-            _normalize_stream_url(hls_url, resp.final_url), {"Referer": embed_url, "User-Agent": USER_AGENT}, StreamProtocol.HLS
-        )
-
-    m = _FILE_RE.search(html)
-    if m:
-        url = _normalize_stream_url(m.group(1), resp.final_url)
-        return single_stream(url, {"Referer": embed_url, "User-Agent": USER_AGENT}, sniff_protocol(url))
+    url = normalize_stream_url(source, resp.final_url) if source else None
+    if url:
+        return single_stream(url, {"Referer": embed_url, "User-Agent": USER_AGENT}, protocol or sniff_protocol(url))
 
     raise ExtractError(EXCEPTIONS["jwplayer"]["no_video_url"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)

@@ -1,9 +1,90 @@
-"""Tests for extract/common.py — protocol sniffing and container choice shared by the extractors."""
+"""Tests for extract/common.py — URL normalization, protocol sniffing and container choice shared by the extractors."""
 
 import pytest
 
-from alt_ani_core.extract.common import CATEGORY_PARSER_DRIFT, ExtractError, container_of, single_stream, sniff_protocol
+from alt_ani_core.extract.common import (
+    CATEGORY_PARSER_DRIFT,
+    ExtractError,
+    container_of,
+    normalize_stream_url,
+    single_stream,
+    sniff_protocol,
+)
 from alt_ani_core.models import StreamProtocol
+
+_DOCUMENT = "https://b.example:8443/player/v2/index.html?sig=DOC_SECRET#DOC_FRAGMENT"
+_DOCUMENT_WITH_LOGIN = "https://user:DOC_PASSWORD@b.example/player/v2/index.html"
+
+
+@pytest.mark.unit
+class TestNormalizeStreamUrl:
+    def test_unescapes_json_escaped_slashes(self):
+        url = normalize_stream_url(r"https:\/\/cdn.example\/foo.m3u8", "https://morencius.com/embed/abc")
+        assert url == "https://cdn.example/foo.m3u8"
+
+    def test_resolves_relative_path_against_embed_url(self):
+        url = normalize_stream_url(r"\/foo\/master.m3u8", "https://morencius.com/embed/abc")
+        assert url == "https://morencius.com/foo/master.m3u8"
+
+    def test_absolute_url_without_escaping_is_unchanged(self):
+        url = normalize_stream_url("https://cdn.example/foo.m3u8", "https://morencius.com/embed/abc")
+        assert url == "https://cdn.example/foo.m3u8"
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            ("/media/video.mp4", "https://b.example:8443/media/video.mp4"),
+            ("media/video.mp4", "https://b.example:8443/player/v2/media/video.mp4"),
+            ("../media/master.m3u8", "https://b.example:8443/player/media/master.m3u8"),
+            ("//cdn.example/video.mp4", "https://cdn.example/video.mp4"),
+            ("//cdn.example:183/video.mp4", "https://cdn.example:183/video.mp4"),
+            ("?file=video.mp4", "https://b.example:8443/player/v2/index.html?file=video.mp4"),
+            ("../v.mp4?b=%2F2&a=1&flag#t=5", "https://b.example:8443/player/v.mp4?b=%2F2&a=1&flag#t=5"),
+        ],
+    )
+    def test_reference_is_resolved_against_the_document(self, url, expected):
+        assert normalize_stream_url(url, _DOCUMENT) == expected
+
+    @pytest.mark.parametrize("document", [_DOCUMENT, _DOCUMENT_WITH_LOGIN, "http://b.example/e/x"])
+    @pytest.mark.parametrize(
+        "url", ["https://cdn.example:183/a/v.mp4?b=%2F2&a=1&x=%C5%BC+y&flag", "http://cdn.example/v.mp4?next=user@host"]
+    )
+    def test_absolute_url_does_not_depend_on_the_document(self, url, document):
+        assert normalize_stream_url(url, document) == url
+
+    def test_scheme_relative_url_takes_the_document_scheme(self):
+        assert normalize_stream_url("//cdn.example/video.mp4", "http://b.example/e/x") == "http://cdn.example/video.mp4"
+
+    @pytest.mark.parametrize("url", ["", " \t\n", "#preview.mp4", " #preview.mp4", "https:#preview.mp4", "?#preview.mp4", "//"])
+    def test_reference_that_would_repeat_the_document_address_is_rejected(self, url):
+        assert normalize_stream_url(url, _DOCUMENT) is None
+
+    @pytest.mark.parametrize(
+        ("url", "document"),
+        [
+            ("/media/video.mp4", _DOCUMENT_WITH_LOGIN),
+            ("video.mp4", "https://user@b.example/e/x"),
+            ("https://user:URL_PASSWORD@cdn.example/video.mp4", _DOCUMENT),
+        ],
+        ids=["inherited", "inherited-user-only", "own"],
+    )
+    def test_login_data_is_rejected(self, url, document):
+        assert normalize_stream_url(url, document) is None
+
+    @pytest.mark.parametrize(
+        ("url", "document"),
+        [
+            ("ftp://cdn.example/video.mp4", _DOCUMENT),
+            ("blob:https://cdn.example/video.mp4", _DOCUMENT),
+            ("https://:443/video.mp4", _DOCUMENT),
+            ("https://cdn.example:PORT/video.mp4", _DOCUMENT),
+            ("https://cdn.example:99999/video.mp4", _DOCUMENT),
+            ("https://[bad/video.mp4", _DOCUMENT),
+            ("/media/video.mp4", ""),
+        ],
+    )
+    def test_unusable_address_is_rejected(self, url, document):
+        assert normalize_stream_url(url, document) is None
 
 
 @pytest.mark.unit
