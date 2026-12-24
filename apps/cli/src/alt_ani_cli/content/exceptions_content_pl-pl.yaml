@@ -49,6 +49,11 @@ mp4upload:
 streamtape:
   no_token: "streamtape: nie można sparsować tokenu z {embed_url}"
 
+streamcash:
+  no_config: "streamcash: brak konfiguracji odtwarzacza na stronie embeda"
+  bad_config: "streamcash: nie można odczytać konfiguracji odtwarzacza"
+  no_stream_url: "streamcash: brak źródła HLS w konfiguracji odtwarzacza"
+
 vidara:
   bad_embed_url: "vidara: nie można sparsować filecode z {embed_url}"
   no_stream_url: "vidara: brak streaming_url w odpowiedzi API dla {embed_url}"

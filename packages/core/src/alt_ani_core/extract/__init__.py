@@ -14,6 +14,7 @@ from alt_ani_core.extract import (
     lycoris,
     mp4upload,
     playmate,
+    streamcash,
     streamtape,
     uqload,
     vidara,
@@ -84,6 +85,7 @@ HOST_RULES: dict[str, HostRule] = {
     "www.streamtape.com": HostRule("custom", streamtape.resolve),
     "streamtape.to": HostRule("custom", streamtape.resolve),
     "streamtape.xyz": HostRule("custom", streamtape.resolve),
+    "streamcash.to": HostRule("custom", streamcash.resolve),
     # dood family
     "doodstream.com": HostRule("custom", dood.resolve),
     "www.doodstream.com": HostRule("custom", dood.resolve),

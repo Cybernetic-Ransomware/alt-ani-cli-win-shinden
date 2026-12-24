@@ -54,6 +54,11 @@ MESSAGES: dict[str, dict[str, str]] = {
     "jwplayer": {"no_video_url": "jwplayer extractor: cannot find video URL in {embed_url}"},
     "mp4upload": {"no_video_url": "mp4upload: cannot find video URL in {embed_url}"},
     "streamtape": {"no_token": "streamtape: cannot parse token from {embed_url}"},  # nosec B105
+    "streamcash": {
+        "no_config": "streamcash: player configuration not found in the embed page",
+        "bad_config": "streamcash: cannot decode the player configuration",
+        "no_stream_url": "streamcash: no HLS source in the player configuration",
+    },
     "vidara": {
         "bad_embed_url": "vidara: cannot parse filecode from {embed_url}",
         "no_stream_url": "vidara: no streaming_url in API response for {embed_url}",
