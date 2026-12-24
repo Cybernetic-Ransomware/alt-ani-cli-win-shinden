@@ -662,6 +662,33 @@ class TestRealYtdlpFailureDiagnostics:
             layer="ytdlp", category=CATEGORY_NO_STREAM_URL, http_status=None, used_fallback=False
         )
 
+    @pytest.mark.parametrize("mode", ["custom", "jwplayer"])
+    def test_known_host_fallback_on_an_unsupported_page_is_unsupported_host(self, mode):
+        url = "https://known.example/e/abc"
+        native = MagicMock(side_effect=ExtractError("no url", CATEGORY_PARSER_DRIFT))
+        on_fallback = MagicMock()
+        requested: list[str] = []
+        with (
+            patch.dict(HOST_RULES, {"known.example": HostRule(mode, native if mode == "custom" else None)}),
+            patch("alt_ani_core.extract.jwplayer.resolve", native),
+            _ytdlp_serves({url: b"<html><head><title>Sample</title></head><body></body></html>"}, requested),
+            pytest.raises(NoStreamError) as exc_info,
+        ):
+            resolve(url, _REFERER, transport=_TRANSPORT, on_fallback=on_fallback)
+        assert exc_info.value.failure == ExtractionFailure(
+            layer=mode,
+            category=CATEGORY_PARSER_DRIFT,
+            http_status=None,
+            used_fallback=True,
+            fallback_layer="ytdlp",
+            fallback_category="unsupported_host",
+            fallback_http_status=None,
+        )
+        assert exc_info.value.__cause__ is native.side_effect
+        assert requested == [url]
+        native.assert_called_once()
+        on_fallback.assert_called_once()
+
     def test_unknown_host_keeps_primary_and_fallback_causes_separately(self):
         with (
             patch("alt_ani_core.extract.jwplayer.resolve", side_effect=ExtractError("no url", CATEGORY_PARSER_DRIFT)),

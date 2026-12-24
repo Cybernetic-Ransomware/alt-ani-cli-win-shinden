@@ -232,16 +232,19 @@ def resolve(
         try:
             return resolver(embed_url, referer, transport)
         except Exception as exc:
+            native_exc = exc
             ensure_live()
             if on_fallback:
                 on_fallback("extractor_fallback", host, _exc_text(exc, embed_url, host))
             # the callback runs host code that may cancel or retire the operation
             ensure_live()
-            try:
-                return ytdlp_resolver.resolve(embed_url, referer, options)
-            except Exception as fallback_exc:
-                err = NoStreamError(EXCEPTIONS["extract"]["all_failed"].format(host=host))
-                raise _failed(err, layer=layer, cause=exc, fallback_layer="ytdlp", fallback_cause=fallback_exc) from exc
+
+        # outside the except block: yt-dlp records sys.exc_info() as the cause of its own errors
+        try:
+            return ytdlp_resolver.resolve(embed_url, referer, options)
+        except Exception as exc:
+            err = NoStreamError(EXCEPTIONS["extract"]["all_failed"].format(host=host))
+            raise _failed(err, layer=layer, cause=native_exc, fallback_layer="ytdlp", fallback_cause=exc) from native_exc
 
     # Unknown host — try JWPlayer first (covers most embed-site patterns),
     # then fall back to yt-dlp (1500+ supported sites).
