@@ -8,16 +8,19 @@ from alt_ani_cli.flow.handlers import HANDLERS, run_interactive
 from alt_ani_cli.flow.state import FlowState, Screen
 from alt_ani_cli.player.runner import PlayResult
 from alt_ani_core.models import EpisodeListing
+from alt_ani_core.rules.health import HostState
 
 from .support import (
     EMBED,
     EP1,
     EP2,
+    PAGE_EP,
     PLAYER,
     PLAYER2,
     SERIES_REF,
     STREAM,
     episode_html,
+    http,
     iframe,
     make_state,
     noop_spinner,
@@ -211,6 +214,52 @@ class TestInteractiveFlow:
 
 class _AskedAgain(Exception):
     pass
+
+
+@pytest.mark.unit
+class TestBackAfterAccessBlocked:
+    @pytest.mark.parametrize(
+        ("refusals", "choice", "flags"),
+        [
+            (1, None, {}),
+            (3, None, {}),
+            (3, "episodes", {}),
+            (3, "browser", {}),
+            (3, None, {"show_sources": True}),
+            (3, None, {"episode": "8"}),
+        ],
+        ids=["one", "three", "menu-back", "browser", "show-sources", "episode-flag"],
+    )
+    def test_one_esc_leaves_the_episode_list(self, make_engine, cli_paths, shinden, browser_open, refusals, choice, flags):
+        # a single player is picked automatically, so --show-sources needs two to probe them
+        players = [PLAYER, PLAYER2] if "show_sources" in flags else [PLAYER]
+        for ep in (PAGE_EP, EP2):
+            shinden.episode(ep, episode_html(players))
+        for player in players:
+            shinden.player(player, load=http(403, '{"error": {"code": "turnstile"}}'))
+        engine = make_engine(xhr_backend="api4")
+        picks = [[PAGE_EP, EP2]] * (refusals - ("episode" in flags))
+        max_escs = 6
+
+        with (
+            patch("alt_ani_cli.ui.progress.spinner", noop_spinner),
+            patch("alt_ani_cli.ui.progress.error") as mock_error,
+            patch("alt_ani_core.shinden.series.list_episodes", return_value=EpisodeListing(SERIES_REF, [EP2, PAGE_EP])),
+            patch("alt_ani_cli.ui.menus.select_episodes", side_effect=[*picks, *[None] * max_escs, _AskedAgain()]) as mock_list,
+            patch("alt_ani_cli.ui.menus.select_access_blocked_action", side_effect=[choice] * refusals) as mock_menu,
+            patch("alt_ani_cli.ui.menus.select_start_mode", return_value=None) as mock_start,
+        ):
+            run_interactive(CliOptions(url="https://shinden.pl/series/1-fate", **flags), engine, cli_paths)
+
+        assert mock_list.call_count - len(picks) == 1, "Esc presses needed to leave the episode list"
+        mock_start.assert_called_once()
+        assert mock_menu.call_count == mock_error.call_count == refusals
+        assert [url.split("?")[0].rsplit("/", 1)[-1] for url in shinden.transport.urls] == ["8", "player_load"] * refusals
+        assert [call.args for call in browser_open.call_args_list] == [(PAGE_EP.url,)] * (
+            refusals if choice == "browser" else 0
+        )
+        assert engine.history.watch_entries() == engine.history.download_entries() == []
+        assert engine.health.state("filemoon.sx") is HostState.UNKNOWN
 
 
 def _screen_of(prompt: str) -> str:

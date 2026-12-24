@@ -38,6 +38,8 @@ EP4 = EpisodeRow(number=4.0, title="Ep 4", url="http://shinden.pl/episode/1-fate
 EP5 = EpisodeRow(number=5.0, title="Ep 5", url="http://shinden.pl/episode/1-fate/view/5")
 EP6 = EpisodeRow(number=6.0, title="Ep 6", url="http://shinden.pl/episode/1-fate/view/6")
 EP7 = EpisodeRow(number=7.0, title="Ep 7", url="http://shinden.pl/episode/1-fate/view/7")
+# https like the real listing: the only kind of URL the browser fallback may open
+PAGE_EP = EpisodeRow(number=8.0, title="Ep 8", url="https://shinden.pl/episode/1-fate/view/8")
 # numeric ids, so the same entries also survive a round trip through the real episode-page parser
 PLAYER = PlayerEntry(online_id="101", player="Sibnet", lang_audio="jp", lang_subs="pl")
 PLAYER2 = PlayerEntry(online_id="102", player="CDA", lang_audio="jp", lang_subs="pl")

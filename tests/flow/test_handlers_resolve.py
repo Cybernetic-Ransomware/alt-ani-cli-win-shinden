@@ -3,9 +3,9 @@ from unittest.mock import patch
 import pytest
 
 from alt_ani_cli.args import CliOptions
-from alt_ani_cli.content import CONTENT
+from alt_ani_cli.content import CONTENT, access_blocked_text
 from alt_ani_cli.flow.handlers import HANDLERS
-from alt_ani_cli.flow.state import Screen
+from alt_ani_cli.flow.state import BACK, Screen
 from alt_ani_core.config import ExtractOptions
 from alt_ani_core.errors import (
     AntiBotError,
@@ -16,12 +16,15 @@ from alt_ani_core.errors import (
 )
 from alt_ani_core.events import SourceAttemptFailed
 from alt_ani_core.models import FallbackPolicy
+from alt_ani_core.rules.health import HostState
+from alt_ani_core.rules.pin import player_fingerprint
 from alt_ani_core.testing import make_stream
 
 from .support import (
     EMBED,
     EP1,
     EP2,
+    PAGE_EP,
     PLAYER,
     PLAYER2,
     SERIES_REF,
@@ -32,6 +35,7 @@ from .support import (
     in_turn,
     make_state,
     resolved_for,
+    xhr_error,
 )
 
 _PROG = CONTENT["progress"]
@@ -267,16 +271,118 @@ class TestResolveStreamNeverReorders:
         mock_extract.assert_called_once()
 
 
+_TURNSTILE = '{"error": {"code": "turnstile", "message": "SERVER TEXT"}}'
+
+
 @pytest.mark.unit
-class TestResolveStreamXhrStop:
+class TestResolveStreamAccessBlocked:
     @pytest.mark.parametrize(
-        "load",
-        [http(429, headers={"Retry-After": "60"}), http(200, '{"error": {"code": "turnstile"}}'), http(503)],
-        ids=["429", "turnstile", "503"],
+        ("load", "cause"),
+        [
+            (http(403, _TURNSTILE), "HTTP 403, kod: turnstile"),
+            (http(200, _TURNSTILE), "kod: turnstile"),
+            (http(429, headers={"Retry-After": "60"}), "HTTP 429"),
+        ],
+        ids=["403-turnstile", "200-turnstile", "429"],
     )
-    def test_stop_returns_to_player_pick_without_marking_player_failed(self, open_state, shinden, sink, load):
+    def test_refused_player_load_is_the_only_api_call(self, open_state, shinden, sink, browser_open, load, cause):
         state = open_state(chosen_player=PLAYER)
         shinden.player(PLAYER, load=load)
+        with (
+            patch("alt_ani_cli.ui.progress.warn") as mock_warn,
+            patch("alt_ani_cli.ui.progress.error") as mock_error,
+        ):
+            assert HANDLERS[Screen.RESOLVE_STREAM](state) is Screen.ACCESS_BLOCKED
+        assert shinden.xhr_ids("player_load") == [PLAYER.online_id]
+        assert shinden.xhr_ids("player_show") == []
+        assert state.failed_ids == set()
+        assert state.resolved is None
+        assert state.reload_pending is False
+        assert sink.of(SourceAttemptFailed) == []
+        mock_error.assert_called_once()
+        mock_warn.assert_not_called()
+        text = mock_error.call_args.args[0]
+        assert f"(odcinek 1, {cause})" in text
+        assert ("60 s" in text) is ("429" in cause)
+        assert "SERVER TEXT" not in text and "auth=" not in text
+        browser_open.assert_not_called()
+
+    def test_refused_player_show_sends_no_further_xhr(self, open_state, shinden):
+        state = open_state(chosen_player=PLAYER)
+        shinden.player(PLAYER, show=http(403, _TURNSTILE))
+        with patch("alt_ani_cli.ui.progress.error"):
+            assert HANDLERS[Screen.RESOLVE_STREAM](state) is Screen.ACCESS_BLOCKED
+        assert shinden.xhr_ids("player_load") == shinden.xhr_ids("player_show") == [PLAYER.online_id]
+        assert state.failed_ids == set()
+
+    def test_refusal_after_an_expired_embed_does_not_lower_the_host_rating(self, open_state, shinden):
+        state = open_state(chosen_player=PLAYER)
+        shinden.player(PLAYER, load=in_turn("0", http(403, _TURNSTILE)))
+        with patch(_EXTRACT, side_effect=[STREAM, NoStreamError("expired")]), patch("alt_ani_cli.ui.progress.error"):
+            assert HANDLERS[Screen.RESOLVE_STREAM](state) is Screen.ACTION_PICK
+            before = state.engine.health.state("filemoon.sx")
+            assert HANDLERS[Screen.RESOLVE_STREAM](state) is Screen.ACCESS_BLOCKED
+        assert before is not HostState.UNKNOWN
+        assert state.engine.health.state("filemoon.sx") is before
+
+    @pytest.mark.parametrize("retry_after", [None, 0])
+    def test_no_wait_is_suggested_without_a_deadline(self, retry_after):
+        text = access_blocked_text(6.5, xhr_error(http_status=429, retry_after=retry_after))
+        assert "(odcinek 6.5, HTTP 429)" in text
+        assert "odczekanie" not in text
+
+    @pytest.mark.parametrize("choice", ["episodes", None], ids=["default", "esc"])
+    def test_going_back_leaves_the_queue_without_requests(self, open_state, shinden, browser_open, choice):
+        state = open_state(targets=(EP1, EP2), chosen_player=PLAYER, pinned_player=player_fingerprint(PLAYER))
+        sent = len(shinden.transport.requests)
+        with patch("alt_ani_cli.ui.menus.select_access_blocked_action", return_value=choice):
+            assert HANDLERS[Screen.ACCESS_BLOCKED](state) is BACK
+        assert state.pinned_player is None
+        assert state.ep_idx == 0
+        assert len(shinden.transport.requests) == sent
+        browser_open.assert_not_called()
+
+    def test_browser_choice_opens_the_episode_page_and_leaves_the_queue(self, browser_open):
+        state = _resolve_state(targets=[PAGE_EP, EP2], pinned_player=player_fingerprint(PLAYER))
+        with patch("alt_ani_cli.ui.menus.select_access_blocked_action", return_value="browser"):
+            assert HANDLERS[Screen.ACCESS_BLOCKED](state) is BACK
+        browser_open.assert_called_once_with(PAGE_EP.url)
+        assert state.pinned_player is None
+        assert state.ep_idx == 0
+        assert state.completed_eps == set()
+        assert state.engine.history.watch_calls == []
+
+    def test_block_is_not_persisted_and_a_repicked_episode_resolves(self, open_state, shinden):
+        state = open_state(chosen_player=PLAYER, episodes=[EP1])
+        shinden.player(PLAYER, load=in_turn(http(429), "0"))
+        with (
+            patch(_EXTRACT, return_value=STREAM),
+            patch("alt_ani_cli.ui.progress.error"),
+            patch("alt_ani_cli.ui.menus.select_access_blocked_action", return_value=None),
+            patch("alt_ani_cli.ui.menus.select_episodes", return_value=[EP1]),
+            patch(
+                "alt_ani_cli.ui.menus.select_player_once", side_effect=lambda players, **kw: ("pick", players[0])
+            ) as mock_pick,
+        ):
+            for screen, expected in (
+                (Screen.RESOLVE_STREAM, Screen.ACCESS_BLOCKED),
+                (Screen.ACCESS_BLOCKED, BACK),
+                (Screen.EPISODES_PICK, Screen.EPISODE_DISPATCH),
+                (Screen.EPISODE_DISPATCH, Screen.PLAYER_PICK),
+                (Screen.PLAYER_PICK, Screen.RESOLVE_STREAM),
+                (Screen.RESOLVE_STREAM, Screen.ACTION_PICK),
+            ):
+                assert HANDLERS[screen](state) is expected, f"wrong transition from {screen.name}"
+        assert mock_pick.call_args.kwargs["failed"] == set()
+        assert shinden.xhr_ids("player_load") == [PLAYER.online_id] * 2
+        assert state.resolved.stream is STREAM
+
+
+@pytest.mark.unit
+class TestResolveStreamXhrStop:
+    def test_unavailable_service_returns_to_player_pick_without_marking_player_failed(self, open_state, shinden, sink):
+        state = open_state(chosen_player=PLAYER)
+        shinden.player(PLAYER, load=http(503))
         with (
             patch("alt_ani_cli.ui.progress.warn"),
             patch("alt_ani_cli.ui.progress.error") as mock_error,
@@ -290,17 +396,9 @@ class TestResolveStreamXhrStop:
         assert sink.of(SourceAttemptFailed) == []
         assert shinden.xhr_ids("player_load") == [PLAYER.online_id]
 
-    def test_block_message_shows_retry_after(self, open_state, shinden):
+    def test_outage_is_not_persisted_and_manual_retry_resolves_again(self, open_state, shinden):
         state = open_state(chosen_player=PLAYER)
-        shinden.player(PLAYER, load=http(429, headers={"Retry-After": "60"}))
-        with patch("alt_ani_cli.ui.progress.error") as mock_error:
-            HANDLERS[Screen.RESOLVE_STREAM](state)
-        assert "60 s" in mock_error.call_args.args[0]
-        assert "auth=" not in mock_error.call_args.args[0]
-
-    def test_block_is_not_persisted_and_manual_retry_resolves_again(self, open_state, shinden):
-        state = open_state(chosen_player=PLAYER)
-        shinden.player(PLAYER, load=in_turn(http(429), "0"))
+        shinden.player(PLAYER, load=in_turn(http(503), "0"))
         with (
             patch(_EXTRACT, return_value=STREAM),
             patch("alt_ani_cli.ui.progress.error"),
@@ -319,9 +417,9 @@ class TestResolveStreamXhrStop:
         assert state.failed_ids == {PLAYER.online_id}
         mock_error.assert_not_called()
 
-    def test_interactive_session_survives_a_block(self, open_state, shinden):
+    def test_interactive_session_survives_an_outage(self, open_state, shinden):
         state = open_state(chosen_player=PLAYER)
-        shinden.player(PLAYER, load=http(403))
+        shinden.player(PLAYER, load=http(503))
         with (
             patch("alt_ani_cli.ui.progress.error"),
             patch("alt_ani_cli.ui.progress.warn") as mock_warn,

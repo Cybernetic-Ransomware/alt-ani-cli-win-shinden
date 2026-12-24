@@ -182,6 +182,10 @@ class TestTemplatePlaceholders:
             (("progress", "host_dropped"), ("{host}",)),
             (("progress", "prefetch_stopped"), ("{reason}",)),
             (("progress", "network_error"), ("{exc}",)),
+            (("progress", "access_blocked"), ("{number", "{reason}")),
+            (("progress", "browser_opened"), ("{number",)),
+            (("progress", "browser_failed"), ("{url}",)),
+            (("progress", "browser_bad_url"), ("{number",)),
         ],
     )
     def test_template_has_required_placeholders(self, path, placeholders):

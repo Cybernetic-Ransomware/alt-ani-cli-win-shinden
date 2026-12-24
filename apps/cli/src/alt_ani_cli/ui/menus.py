@@ -569,24 +569,29 @@ def select_player_once(
       ("pick",   PlayerEntry) — user confirmed a selection
       ("back",   None)        — ESC or Ctrl-C
       ("source", cursor_idx)  — Ctrl+O: caller should show the source modal
+      ("browser", None)       — the last entry: caller should open the episode page
 
     cursor_idx is an index into the *players* list that was passed in.
-    The fallback numbered menu only produces ("pick", ...) or ("back", None).
+    The fallback numbered menu never produces "source".
     """
     _failed = failed or set()
     _pl = _M["player"]
 
-    def _label(p: PlayerEntry) -> str:
-        return _player_label(p, _failed, sources)
+    browser_idx = len(players)
+    labels = [*(_player_label(p, _failed, sources) for p in players), _pl["open_in_browser"]]
+
+    def _signal(idx: int | None) -> tuple:
+        if idx is None:
+            return ("back", None)
+        return ("browser", None) if idx == browser_idx else ("pick", players[idx])
 
     if not _use_inquirer():
-        picked = _numbered_pick(players, _label, prompt)
-        return ("back", None) if picked is None else ("pick", picked)
+        return _signal(_numbered_pick(list(range(len(labels))), labels.__getitem__, prompt))
 
     from InquirerPy import inquirer
     from InquirerPy.base.control import Choice
 
-    choices = [Choice(value=i, name=_label(p)) for i, p in enumerate(players)]
+    choices = [Choice(value=i, name=label) for i, label in enumerate(labels)]
     signal: dict = {"sig": None}
     prompt_obj = inquirer.select(
         message=f"{prompt}:",
@@ -604,7 +609,10 @@ def select_player_once(
 
     @prompt_obj._kb.add("c-o", eager=True)
     def _(event):
-        signal["sig"] = ("source", _idx())
+        idx = _idx()
+        if idx == browser_idx:
+            return
+        signal["sig"] = ("source", idx)
         event.app.exit(result=None)
 
     try:
@@ -614,7 +622,17 @@ def select_player_once(
 
     if signal["sig"] is not None:
         return signal["sig"]
-    return ("back", None) if result is None else ("pick", players[result])
+    return _signal(result)
+
+
+def select_access_blocked_action() -> Literal["episodes", "browser"] | None:
+    _ab = _M["access_blocked"]
+    return _run_keyed_picker(  # type: ignore[return-value]
+        [(k, _ab["options"][k]) for k in ("episodes", "browser")],
+        prompt=_ab["message"],
+        instruction=_ab["instruction"],
+        fallback_invalid=_ab["fallback_invalid"],
+    )
 
 
 def select_start_mode(

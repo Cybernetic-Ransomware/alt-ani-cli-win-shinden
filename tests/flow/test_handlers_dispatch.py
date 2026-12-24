@@ -1,3 +1,4 @@
+import webbrowser
 from dataclasses import replace
 from unittest.mock import patch
 from urllib.parse import quote
@@ -5,21 +6,23 @@ from urllib.parse import quote
 import pytest
 
 from alt_ani_cli.args import CliOptions
-from alt_ani_cli.content import CONTENT
+from alt_ani_cli.content import CONTENT, access_blocked_text
 from alt_ani_cli.flow import handlers
 from alt_ani_cli.flow.handlers import HANDLERS, _prefetch_player_sources
-from alt_ani_cli.flow.state import Screen
+from alt_ani_cli.flow.state import BACK, Screen
 from alt_ani_core.config import SHINDEN_XHR_BASE
 from alt_ani_core.errors import AntiBotError, ParseError
 from alt_ani_core.events import XhrFallback
 from alt_ani_core.models import PlayerSource, Purpose, SourceFilter
 from alt_ani_core.rules import xhr as xhr_rules
+from alt_ani_core.rules.pin import player_fingerprint
 from alt_ani_core.transport.api import TransportTimeout
 
 from .support import (
     EMBED,
     EP1,
     EP2,
+    PAGE_EP,
     PLAYER,
     PLAYER2,
     PLAYER3,
@@ -247,6 +250,55 @@ class TestHandlePlayerPick:
 
 
 @pytest.mark.unit
+class TestOpenEpisodePageFromPlayerPick:
+    def _run(self, episode):
+        state = make_state(ref=SERIES_REF, targets=[episode, EP2], ep_idx=0, players=[PLAYER, PLAYER2])
+        signals = iter([("browser", None), ("pick", PLAYER2)])
+        with (
+            patch("alt_ani_cli.ui.menus.select_player_once", side_effect=lambda *a, **kw: next(signals)) as mock_pick,
+            patch("alt_ani_cli.ui.progress.info") as mock_info,
+            patch("alt_ani_cli.ui.progress.warn") as mock_warn,
+        ):
+            assert HANDLERS[Screen.PLAYER_PICK](state) is Screen.RESOLVE_STREAM
+        assert mock_pick.call_count == 2
+        assert state.chosen_player is PLAYER2
+        assert state.ep_idx == 0
+        assert state.completed_eps == set()
+        assert state.engine.history.watch_calls == []
+        assert state.session.probe_calls == state.session.resolve_calls == []
+        return mock_info, mock_warn
+
+    def test_opens_the_page_and_shows_the_picker_again(self, browser_open):
+        mock_info, mock_warn = self._run(PAGE_EP)
+        browser_open.assert_called_once_with(PAGE_EP.url)
+        mock_info.assert_called_once_with(_PROG["browser_opened"].format(number=8.0))
+        mock_warn.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "outcome", [{"return_value": False}, {"side_effect": webbrowser.Error("no browser")}], ids=["false", "exception"]
+    )
+    def test_browser_failure_shows_the_verified_address(self, browser_open, outcome):
+        browser_open.configure_mock(**outcome)
+        mock_info, mock_warn = self._run(PAGE_EP)
+        mock_warn.assert_called_once_with(_PROG["browser_failed"].format(url=PAGE_EP.url))
+        mock_info.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://shinden.pl/episode/1-fate/view/8?auth=SECRET",
+            "https://evil.example/episode/1-fate/view/8",
+            "file:///etc/passwd",
+        ],
+    )
+    def test_unverified_address_is_neither_opened_nor_shown(self, browser_open, url):
+        _, mock_warn = self._run(replace(PAGE_EP, url=url))
+        browser_open.assert_not_called()
+        mock_warn.assert_called_once_with(_PROG["browser_bad_url"].format(number=8.0))
+        assert url not in mock_warn.call_args.args[0]
+
+
+@pytest.mark.unit
 class TestPrefetchPlayerSources:
     def test_success_records_host_and_embed(self, open_state, shinden):
         state = open_state(players=(PLAYER,))
@@ -296,7 +348,7 @@ class TestPrefetchPlayerSources:
         assert len(shinden.transport.requests) == sent
 
     def test_stop_is_reported_and_its_outcome_returned(self):
-        stop = xhr_error(http_status=429, retry_after=60)
+        stop = xhr_error(http_status=503)
         state = make_state(targets=[EP1], players=[PLAYER, PLAYER2])
         state.session.probe_script = stop
         with (
@@ -304,8 +356,21 @@ class TestPrefetchPlayerSources:
             patch("alt_ani_cli.ui.progress.warn") as mock_warn,
         ):
             outcome = _prefetch_player_sources(state)
-        assert outcome is xhr_rules.XhrOutcome.ACCESS_BLOCKED
+        assert outcome is xhr_rules.XhrOutcome.SERVICE_UNAVAILABLE
         mock_warn.assert_called_once_with(_PROG["prefetch_stopped"].format(reason=xhr_rules.stop_message(stop)))
+
+    def test_access_block_is_reported_once_in_polish(self):
+        stop = xhr_error(http_status=429, retry_after=60)
+        state = make_state(targets=[EP1], players=[PLAYER, PLAYER2])
+        state.session.probe_script = stop
+        with (
+            patch("alt_ani_cli.ui.progress.spinner", noop_spinner),
+            patch("alt_ani_cli.ui.progress.warn") as mock_warn,
+            patch("alt_ani_cli.ui.progress.error") as mock_error,
+        ):
+            assert _prefetch_player_sources(state) is xhr_rules.XhrOutcome.ACCESS_BLOCKED
+        mock_error.assert_called_once_with(access_blocked_text(1.0, stop))
+        mock_warn.assert_not_called()
 
     def test_refuses_a_session_of_another_episode(self):
         state = make_state(targets=[EP1, EP2], ep_idx=1, players=[PLAYER], session=FakeEpisodeSession(EP1, [PLAYER]))
@@ -338,8 +403,8 @@ class TestPrefetchPlayerSources:
 class TestPrefetchPlayerSourcesXhrStop:
     @pytest.mark.parametrize(
         "load",
-        [http(429), http(503), TransportTimeout(), "abc"],
-        ids=["429", "503", "timeout", "invalid-wait"],
+        [http(403, '{"error": {"code": "turnstile"}}'), http(429), http(503), TransportTimeout(), "abc"],
+        ids=["403-turnstile", "429", "503", "timeout", "invalid-wait"],
     )
     def test_stop_sends_no_further_xhr(self, open_state, shinden, load):
         state = open_state(players=(PLAYER, PLAYER2, PLAYER3))
@@ -349,13 +414,14 @@ class TestPrefetchPlayerSourcesXhrStop:
         with (
             patch("alt_ani_cli.ui.progress.spinner", noop_spinner),
             patch("alt_ani_cli.ui.progress.warn") as mock_warn,
+            patch("alt_ani_cli.ui.progress.error") as mock_error,
         ):
             outcome = _prefetch_player_sources(state)
         assert outcome is not None
         assert shinden.xhr_ids("player_load") == [PLAYER.online_id, PLAYER2.online_id]
         assert shinden.xhr_ids("player_show") == [PLAYER.online_id]
         assert set(state.session.known_sources) == {PLAYER.online_id}
-        mock_warn.assert_called_once()
+        assert mock_warn.call_count + mock_error.call_count == 1
 
     def test_player_local_failure_continues_sequentially(self, open_state, shinden):
         state = open_state(players=(PLAYER, PLAYER2, PLAYER3))
@@ -370,6 +436,44 @@ class TestPrefetchPlayerSourcesXhrStop:
         assert shinden.xhr_ids("player_load") == ["101", "102", "103"]
         assert set(state.session.known_sources) == {"102", "103"}
         mock_warn.assert_not_called()
+
+
+@pytest.mark.unit
+class TestAccessBlockedInAQueue:
+    @pytest.mark.parametrize(
+        ("players", "options", "fields"),
+        [
+            ((PLAYER,), CliOptions(), {}),
+            ((PLAYER, PLAYER2), CliOptions(), {"pinned_player": player_fingerprint(PLAYER), "episode_action": "download"}),
+            ((PLAYER, PLAYER2), CliOptions(show_sources=True), {}),
+        ],
+        ids=["only-source", "pinned", "prefetch"],
+    )
+    def test_refusal_stops_the_queue(self, open_state, shinden, browser_open, players, options, fields):
+        state = open_state(players, targets=(EP1, EP2), options=options, session=None, **fields)
+        for player in players:
+            shinden.player(player, load=http(403, '{"error": {"code": "turnstile"}}'))
+        screen = Screen.EPISODE_DISPATCH
+        with (
+            patch("alt_ani_cli.ui.progress.spinner", noop_spinner),
+            patch("alt_ani_cli.ui.progress.error") as mock_error,
+            patch("alt_ani_cli.ui.menus.select_player_once") as mock_pick,
+            patch("alt_ani_cli.ui.menus.select_access_blocked_action", return_value=None) as mock_menu,
+        ):
+            for _ in range(5):
+                screen = HANDLERS[screen](state)
+                if screen is BACK:
+                    break
+        assert screen is BACK
+        mock_menu.assert_called_once_with()
+        mock_pick.assert_not_called()
+        mock_error.assert_called_once()
+        browser_open.assert_not_called()
+        assert len(shinden.xhr_ids("player_load")) == 1
+        assert shinden.xhr_ids("player_show") == []
+        assert shinden.page_gets(EP2) == 0
+        assert (state.ep_idx, state.failed_ids, state.pinned_player) == (0, set(), None)
+        assert state.engine.history.watch_entries() == state.engine.history.download_entries() == []
 
 
 @pytest.mark.unit
@@ -471,14 +575,14 @@ class TestEpisodeXhrState:
         shinden.player(second, load=_INVALID_TOKEN)
         with (
             patch("alt_ani_cli.ui.progress.spinner", noop_spinner),
-            patch("alt_ani_cli.ui.progress.warn") as mock_warn,
+            patch("alt_ani_cli.ui.progress.error") as mock_error,
         ):
             outcome = _prefetch_player_sources(state)
         assert outcome is xhr_rules.XhrOutcome.ACCESS_BLOCKED
         assert shinden.page_gets(EP1) == 2
         assert set(session.known_sources) == {first.online_id}
-        text = mock_warn.call_args.args[0]
-        assert "blocked" in text
+        text = mock_error.call_args.args[0]
+        assert "kod: invalid_token" in text
         assert _FLOW_TOKEN_1 not in text and _FLOW_TOKEN_2 not in text
         assert quote(_FLOW_TOKEN_2, safe="") not in text
 
@@ -534,10 +638,11 @@ class TestPlayersChangedReloadLimit:
         state.engine.open_episode.assert_called_once_with(EP1)
         assert state.players == [PLAYER2, PLAYER3]
 
-    def test_other_prefetch_stop_does_not_reload(self):
-        state = self._state(probe=xhr_error(http_status=403))
+    @pytest.mark.parametrize(("status", "screen"), [(403, Screen.ACCESS_BLOCKED), (503, Screen.PLAYER_PICK)])
+    def test_other_prefetch_stop_does_not_reload(self, status, screen):
+        state = self._state(probe=xhr_error(http_status=status))
         with patch("alt_ani_cli.ui.progress.warn"):
-            assert self._run(state, Screen.EPISODE_DISPATCH) is Screen.PLAYER_PICK
+            assert self._run(state, Screen.EPISODE_DISPATCH) is screen
         assert state.reload_pending is False
         assert state.session.reload_calls == 0
         state.engine.open_episode.assert_called_once()

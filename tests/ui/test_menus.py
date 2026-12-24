@@ -1,8 +1,11 @@
-"""Tests for ui/menus — only the pure/fallback paths (no InquirerPy TTY needed)."""
+"""Tests for ui/menus — no TTY needed: InquirerPy prompts are driven through a pipe."""
 
 from unittest.mock import MagicMock, patch
 
 import pytest
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
 
 from alt_ani_cli.content import CONTENT
 from alt_ani_cli.ui.menus import (
@@ -19,6 +22,7 @@ from alt_ani_cli.ui.menus import (
     pick_related,
     prompt_search_query,
     prompt_url,
+    select_access_blocked_action,
     select_action,
     select_episodes,
     select_existing_download_action,
@@ -521,6 +525,53 @@ class TestSelectPlayerOnce:
         ):
             select_player_once([_PLAYER], sources=sources)
         assert any("kerapoxy.cc" in line for line in printed)
+
+    def test_fallback_offers_the_browser_after_the_numbered_sources(self, monkeypatch, capsys):
+        monkeypatch.setattr("alt_ani_cli.ui.menus._USE_INQUIRER", False)
+        with patch("builtins.input", return_value="2"):
+            assert select_player_once([_PLAYER]) == ("browser", None)
+        first, second = capsys.readouterr().out.splitlines()
+        assert first.startswith("  1. ") and "CDA" in first
+        assert second.startswith("  2. ") and "przeglądarce" in second
+
+    @pytest.mark.parametrize(
+        ("keys", "expected"),
+        [
+            ("\r", ("pick", _PLAYER)),
+            ("\x1b[B\r", ("browser", None)),
+            ("\x0f", ("source", 0)),
+            ("\x1b[B\x0f\r", ("browser", None)),
+            ("\x03", ("back", None)),
+        ],
+        ids=["enter", "browser", "ctrl-o", "ctrl-o-on-browser", "ctrl-c"],
+    )
+    @pytest.mark.loopback  # on Windows asyncio builds its wake-up socket pair over 127.0.0.1
+    def test_inquirer_keys(self, monkeypatch, keys, expected):
+        monkeypatch.setattr("alt_ani_cli.ui.menus._USE_INQUIRER", True)
+        with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+            pipe.send_text(keys)
+            assert select_player_once([_PLAYER]) == expected
+
+
+@pytest.mark.unit
+class TestSelectAccessBlockedAction:
+    @pytest.mark.parametrize(("answer", "expected"), [("1", "episodes"), ("2", "browser"), ("", None)])
+    def test_fallback(self, monkeypatch, answer, expected):
+        monkeypatch.setattr("alt_ani_cli.ui.menus._USE_INQUIRER", False)
+        with patch("builtins.input", return_value=answer):
+            assert select_access_blocked_action() == expected
+
+    @pytest.mark.parametrize(
+        ("keys", "expected"),
+        [("\r", "episodes"), ("\x1b[B\r", "browser"), ("\x1b", None)],
+        ids=["enter", "down-enter", "esc"],
+    )
+    @pytest.mark.loopback  # on Windows asyncio builds its wake-up socket pair over 127.0.0.1
+    def test_inquirer_keys(self, monkeypatch, keys, expected):
+        monkeypatch.setattr("alt_ani_cli.ui.menus._USE_INQUIRER", True)
+        with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+            pipe.send_text(keys)
+            assert select_access_blocked_action() == expected
 
 
 @pytest.mark.unit
