@@ -186,6 +186,14 @@ class TestResolveYtdlp:
 
 _HTML = {"url": "https://host.example/page.html", "protocol": "https", "ext": "html"}
 _VIDEO = {"url": "https://cdn.example/v.mp4", "protocol": "https", "ext": "mp4"}
+_STORYBOARD = {
+    "url": "https://pics.example/thumbs",
+    "height": 100,
+    "protocol": "mhtml",
+    "ext": "mhtml",
+    "vcodec": "none",
+    "acodec": "none",
+}
 
 
 @pytest.mark.unit
@@ -196,8 +204,18 @@ class TestHtmlResults:
             _HTML,
             {"formats": [{**_HTML, "height": 720}]},
             {"url": _HTML["url"], "protocol": "https", "formats": [{**_HTML, "height": 720}]},
+            {**_HTML, "formats": [{"url": _HTML["url"], "height": 720}]},
+            {**_HTML, "formats": [{"url": _HTML["url"]}]},
+            {"formats": [{"url": _HTML["url"], "height": 720}, _HTML]},
         ],
-        ids=["top-level", "formats", "rejected-format-repeated-at-top-level"],
+        ids=[
+            "top-level",
+            "formats",
+            "rejected-format-repeated-at-top-level",
+            "rejected-top-level-repeated-with-height",
+            "rejected-top-level-repeated-without-height",
+            "both-copies-in-formats",
+        ],
     )
     def test_html_only_result_is_no_stream(self, info):
         with _patch_ydl(info), pytest.raises(ExtractError) as exc_info:
@@ -221,6 +239,42 @@ class TestHtmlResults:
         with _patch_ydl({**_HTML, "height": 720, "formats": [_VIDEO, audio, {**_HTML, "height": 720}]}):
             stream = resolve(_EMBED, _REFERER)
         assert [v.url for v in stream.variants] == [_VIDEO["url"]]
+
+    def test_video_without_height_is_picked_when_there_is_no_top_level_url(self):
+        with _patch_ydl({"formats": [_VIDEO, _HTML]}):
+            stream = resolve(_EMBED, _REFERER)
+        assert [v.url for v in stream.variants] == [_VIDEO["url"]]
+
+    @pytest.mark.parametrize("top", [_HTML, _STORYBOARD], ids=["html-top", "storyboard-top"])
+    def test_storyboard_never_outranks_a_video_without_height(self, top):
+        with _patch_ydl({**top, "formats": [_STORYBOARD, _VIDEO, _HTML]}):
+            stream = resolve(_EMBED, _REFERER)
+        assert [(v.url, v.label) for v in stream.variants] == [(_VIDEO["url"], "")]
+
+    @pytest.mark.parametrize("size", [{}, {"height": 480}], ids=["without-height", "with-height"])
+    @pytest.mark.parametrize(
+        ("own", "expected"),
+        [({"http_headers": {"X-Marker": "movie"}}, {"X-Marker": "movie"}), ({}, {})],
+        ids=["own-headers", "no-headers"],
+    )
+    def test_headers_of_a_rejected_result_never_reach_another_url(self, size, own, expected):
+        page = {**_HTML, "http_headers": {"X-Marker": "page", "X-Page-Only": "1"}}
+        with _patch_ydl({**page, "formats": [{**_VIDEO, **size, **own}, page]}):
+            stream = resolve(_EMBED, _REFERER)
+        assert stream.default.url == _VIDEO["url"]
+        assert stream.default.headers == {"Referer": _REFERER, "User-Agent": USER_AGENT, **expected}
+
+    def test_format_without_headers_inherits_them_from_a_usable_top_level(self):
+        info = {"http_headers": {"X-Marker": "top"}, "formats": [{**_VIDEO, "height": 480}]}
+        with _patch_ydl(info):
+            stream = resolve(_EMBED, _REFERER)
+        assert stream.default.headers["X-Marker"] == "top"
+
+    def test_explicit_hls_copy_of_an_html_url_is_kept(self):
+        hls = {"url": _HTML["url"], "protocol": "m3u8_native", "ext": "html", "height": 720}
+        with _patch_ydl({**_HTML, "formats": [hls]}):
+            stream = resolve(_EMBED, _REFERER)
+        assert (stream.default.url, stream.default.protocol) == (_HTML["url"], StreamProtocol.HLS)
 
     @pytest.mark.parametrize(
         ("info", "protocol"),

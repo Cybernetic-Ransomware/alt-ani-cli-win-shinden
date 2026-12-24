@@ -77,9 +77,23 @@ def _protocol(fmt: dict, url: str) -> StreamProtocol:
     return sniff_protocol(url)
 
 
-def _is_html(fmt: dict, url: str) -> bool:
+def _url_of(fmt: dict) -> str:
+    return fmt.get("url") or fmt.get("manifest_url") or ""
+
+
+def _is_html(fmt: dict) -> bool:
     """yt-dlp may derive ext from the URL alone, so an HLS/DASH manifest can carry ext=html."""
-    return _protocol(fmt, url) is StreamProtocol.PROGRESSIVE and str(fmt.get("ext") or "").lower() in _HTML_EXTS
+    return _protocol(fmt, _url_of(fmt)) is StreamProtocol.PROGRESSIVE and str(fmt.get("ext") or "").lower() in _HTML_EXTS
+
+
+def _is_playable(fmt: dict, html_urls: set[str]) -> bool:
+    """An unmarked copy of an HTML URL is still that page; only an explicit HLS/DASH copy is not."""
+    url = _url_of(fmt)
+    return bool(url) and (url not in html_urls or _protocol(fmt, "") is not StreamProtocol.PROGRESSIVE)
+
+
+def _headers(own: dict | None, referer: str) -> dict[str, str]:
+    return {"Referer": referer, "User-Agent": USER_AGENT, **(own or {})}
 
 
 def _variant(fmt: dict, url: str, headers: dict[str, str], label: str = "") -> StreamVariant:
@@ -121,27 +135,25 @@ def resolve(embed_url: str, referer: str, options: ExtractOptions | None = None)
     if not info:
         raise ExtractError(EXCEPTIONS["ytdlp"]["no_info"].format(embed_url=repr(embed_url)), CATEGORY_NO_STREAM_URL)
 
-    headers = dict(info.get("http_headers") or {})
-    headers.setdefault("Referer", referer)
-    headers.setdefault("User-Agent", USER_AGENT)
+    html_urls = {_url_of(fmt) for fmt in (info, *(info.get("formats") or [])) if _is_html(fmt)}
+    formats = [fmt for fmt in info.get("formats") or [] if _is_playable(fmt, html_urls) and fmt.get("vcodec") != "none"]
+    is_storyboard = info.get("vcodec") == "none" and info.get("acodec") == "none"
+    top_level_ok = _is_playable(info, html_urls) and not is_storyboard
+    # yt-dlp copies its best pick to the top level, so headers next to a rejected URL belong to that URL only
+    shared_headers = info.get("http_headers") if top_level_ok or not _url_of(info) else None
 
-    candidates: list[tuple[dict, str]] = []
-    html_urls: set[str] = set()
-    for fmt in info.get("formats") or []:
-        fmt_url = fmt.get("url") or fmt.get("manifest_url", "")
-        if fmt_url and _is_html(fmt, fmt_url):
-            html_urls.add(fmt_url)
-        elif fmt_url:
-            candidates.append((fmt, fmt_url))
+    def variant(fmt: dict, label: str = "") -> StreamVariant:
+        own = fmt.get("http_headers")
+        return _variant(fmt, _url_of(fmt), _headers(shared_headers if own is None else own, referer), label)
 
     by_label: dict[str, StreamVariant] = {}
     best_label = ""
     best_height = 0
-    for fmt, fmt_url in candidates:
+    for fmt in formats:
         height = fmt.get("height") or 0
         if height:
             label = f"{height}p"
-            by_label[label] = _variant(fmt, fmt_url, headers, label)
+            by_label[label] = variant(fmt, label)
             if height > best_height:
                 best_height = height
                 best_label = label
@@ -150,10 +162,8 @@ def resolve(embed_url: str, referer: str, options: ExtractOptions | None = None)
         variants = tuple(by_label.values())
         return Stream(variants=variants, default_index=list(by_label).index(best_label))
 
-    source, url = info, info.get("url") or info.get("manifest_url", "")
-    if url and (url in html_urls or _is_html(info, url)):
-        # yt-dlp copies its best pick to the top level, so an HTML pick may hide a video that has no height
-        source, url = next(((f, u) for f, u in reversed(candidates) if f.get("vcodec") != "none"), (info, ""))
-    if not url:
-        raise ExtractError(EXCEPTIONS["ytdlp"]["no_url"].format(embed_url=repr(embed_url)), CATEGORY_NO_STREAM_URL)
-    return Stream(variants=(_variant(source, url, headers),))
+    if top_level_ok:
+        return Stream(variants=(variant(info),))
+    if formats:
+        return Stream(variants=(variant(formats[-1]),))
+    raise ExtractError(EXCEPTIONS["ytdlp"]["no_url"].format(embed_url=repr(embed_url)), CATEGORY_NO_STREAM_URL)
