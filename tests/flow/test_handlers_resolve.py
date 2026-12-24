@@ -5,7 +5,7 @@ import pytest
 from alt_ani_cli.args import CliOptions
 from alt_ani_cli.content import CONTENT, access_blocked_text
 from alt_ani_cli.flow.handlers import HANDLERS
-from alt_ani_cli.flow.state import Screen
+from alt_ani_cli.flow.state import BACK, Screen
 from alt_ani_core.config import ExtractOptions
 from alt_ani_core.errors import (
     AntiBotError,
@@ -336,7 +336,7 @@ class TestResolveStreamAccessBlocked:
         state = open_state(targets=(EP1, EP2), chosen_player=PLAYER, pinned_player=player_fingerprint(PLAYER))
         sent = len(shinden.transport.requests)
         with patch("alt_ani_cli.ui.menus.select_access_blocked_action", return_value=choice):
-            assert HANDLERS[Screen.ACCESS_BLOCKED](state) is Screen.EPISODES_PICK
+            assert HANDLERS[Screen.ACCESS_BLOCKED](state) is BACK
         assert state.pinned_player is None
         assert state.ep_idx == 0
         assert len(shinden.transport.requests) == sent
@@ -345,7 +345,7 @@ class TestResolveStreamAccessBlocked:
     def test_browser_choice_opens_the_episode_page_and_leaves_the_queue(self, browser_open):
         state = _resolve_state(targets=[PAGE_EP, EP2], pinned_player=player_fingerprint(PLAYER))
         with patch("alt_ani_cli.ui.menus.select_access_blocked_action", return_value="browser"):
-            assert HANDLERS[Screen.ACCESS_BLOCKED](state) is Screen.EPISODES_PICK
+            assert HANDLERS[Screen.ACCESS_BLOCKED](state) is BACK
         browser_open.assert_called_once_with(PAGE_EP.url)
         assert state.pinned_player is None
         assert state.ep_idx == 0
@@ -364,18 +364,15 @@ class TestResolveStreamAccessBlocked:
                 "alt_ani_cli.ui.menus.select_player_once", side_effect=lambda players, **kw: ("pick", players[0])
             ) as mock_pick,
         ):
-            screens = [Screen.RESOLVE_STREAM]
-            while screens[-1] is not Screen.ACTION_PICK:
-                screens.append(HANDLERS[screens[-1]](state))
-        assert screens == [
-            Screen.RESOLVE_STREAM,
-            Screen.ACCESS_BLOCKED,
-            Screen.EPISODES_PICK,
-            Screen.EPISODE_DISPATCH,
-            Screen.PLAYER_PICK,
-            Screen.RESOLVE_STREAM,
-            Screen.ACTION_PICK,
-        ]
+            for screen, expected in (
+                (Screen.RESOLVE_STREAM, Screen.ACCESS_BLOCKED),
+                (Screen.ACCESS_BLOCKED, BACK),
+                (Screen.EPISODES_PICK, Screen.EPISODE_DISPATCH),
+                (Screen.EPISODE_DISPATCH, Screen.PLAYER_PICK),
+                (Screen.PLAYER_PICK, Screen.RESOLVE_STREAM),
+                (Screen.RESOLVE_STREAM, Screen.ACTION_PICK),
+            ):
+                assert HANDLERS[screen](state) is expected, f"wrong transition from {screen.name}"
         assert mock_pick.call_args.kwargs["failed"] == set()
         assert shinden.xhr_ids("player_load") == [PLAYER.online_id] * 2
         assert state.resolved.stream is STREAM

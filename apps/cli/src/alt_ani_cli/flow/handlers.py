@@ -558,7 +558,7 @@ def handle_access_blocked(state: FlowState) -> ScreenResult:
     if menus.select_access_blocked_action() == "browser":
         browser.open_episode_page(ep)
     state.pinned_player = None
-    return Screen.EPISODES_PICK
+    return BACK  # EPISODES_PICK is still on the history stack
 
 
 def _fail_chosen_player(state: FlowState, ep: EpisodeRow) -> ScreenResult:

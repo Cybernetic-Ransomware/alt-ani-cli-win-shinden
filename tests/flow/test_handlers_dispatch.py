@@ -9,7 +9,7 @@ from alt_ani_cli.args import CliOptions
 from alt_ani_cli.content import CONTENT, access_blocked_text
 from alt_ani_cli.flow import handlers
 from alt_ani_cli.flow.handlers import HANDLERS, _prefetch_player_sources
-from alt_ani_cli.flow.state import Screen
+from alt_ani_cli.flow.state import BACK, Screen
 from alt_ani_core.config import SHINDEN_XHR_BASE
 from alt_ani_core.errors import AntiBotError, ParseError
 from alt_ani_core.events import XhrFallback
@@ -462,9 +462,9 @@ class TestAccessBlockedInAQueue:
         ):
             for _ in range(5):
                 screen = HANDLERS[screen](state)
-                if screen is Screen.EPISODES_PICK:
+                if screen is BACK:
                     break
-        assert screen is Screen.EPISODES_PICK
+        assert screen is BACK
         mock_menu.assert_called_once_with()
         mock_pick.assert_not_called()
         mock_error.assert_called_once()

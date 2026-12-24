@@ -41,9 +41,10 @@ _VIRTUAL_SCREENS: frozenset[Screen] = frozenset(
         # concrete Screen rather than BACK, so they must not be pushed onto the
         # global history stack (which only tracks series-level navigation):
         Screen.PLAYER_PICK,
-        Screen.ACCESS_BLOCKED,
         Screen.QUALITY_PICK,
         Screen.ACTION_PICK,
+        # Returns BACK to EPISODES_PICK, so it must not cover that entry:
+        Screen.ACCESS_BLOCKED,
     }
 )
 
