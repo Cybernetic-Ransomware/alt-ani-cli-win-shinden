@@ -1,5 +1,6 @@
 import re
 import time
+from urllib.parse import urlsplit
 
 from alt_ani_core.config import USER_AGENT
 from alt_ani_core.extract.common import (
@@ -19,11 +20,20 @@ _TOKEN_RE = re.compile(r"token=([a-zA-Z0-9]+)")
 _EMBED_RESTRICTED = "Video embed restricted for this domain"
 
 
+def _http_origin(url: str) -> str | None:
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # raises ValueError for a malformed port
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+        return None
+    return f"{parts.scheme}://{parts.netloc}"
+
+
 def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
-    m_base = re.match(r"(https?://[^/]+)", embed_url)
-    if not m_base:
+    if not re.match(r"https?://[^/]+", embed_url):
         raise ExtractError(EXCEPTIONS["dood"]["bad_base_url"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)
-    base = m_base.group(1)
 
     with transport.open(EXTRACTOR_PROFILE) as client:
         resp = client.get(embed_url, headers={"Referer": referer, "User-Agent": USER_AGENT})
@@ -36,11 +46,16 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
         if not m_pass:
             raise ExtractError(EXCEPTIONS["dood"]["no_pass_md5"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)
 
-        pass_url = f"{base}/pass_md5/{m_pass.group(1)}"
+        origin = _http_origin(resp.final_url)
+        if origin is None:
+            raise ExtractError(EXCEPTIONS["dood"]["bad_base_url"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)
+
+        pass_url = f"{origin}/pass_md5/{m_pass.group(1)}"
         resp2 = client.get(
             pass_url,
             headers={
-                "Referer": embed_url,
+                # a changed address may carry tokens, so only its origin is sent
+                "Referer": embed_url if resp.final_url == embed_url else f"{origin}/",
                 "User-Agent": USER_AGENT,
                 "X-Requested-With": "XMLHttpRequest",
             },
@@ -53,4 +68,4 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
     ts = str(int(time.time() * 1000))
     video_url = f"{token_base}?token={token}&expiry={ts}" if token else token_base
 
-    return single_stream(video_url, {"Referer": base + "/", "User-Agent": USER_AGENT}, StreamProtocol.PROGRESSIVE)
+    return single_stream(video_url, {"Referer": f"{origin}/", "User-Agent": USER_AGENT}, StreamProtocol.PROGRESSIVE)
