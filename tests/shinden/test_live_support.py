@@ -26,7 +26,8 @@ from alt_ani_core.models import EpisodeRow, SearchResults, SeriesHit
 from alt_ani_core.shinden import search, xhr
 from alt_ani_core.shinden.metadata import _parse_description
 from alt_ani_core.shinden.utils import ParseTally
-from alt_ani_core.testing import RecordingCancel
+from alt_ani_core.testing import FakeResponse, FakeTransport, RecordingCancel
+from alt_ani_core.transport.api import EXTRACTOR_PROFILE
 
 from .conftest import EPISODE_URL, TRAP_ID
 
@@ -49,7 +50,7 @@ def _make_playable(html: str, count: int) -> str:
 class _CountingSession:
     def __init__(self, shinden_html, fake_response) -> None:
         self.requests: list[str] = []
-        self._answer = lambda name: fake_response(shinden_html(name))
+        self._answer = lambda name, url: fake_response(shinden_html(name), url=url)
 
     def get(self, url, *, headers=None, params=None):
         self.requests.append(url)
@@ -59,7 +60,8 @@ class _CountingSession:
                 "https://shinden.pl/series/61064-sousou-no-frieren": "series_frieren.html",
                 "https://shinden.pl/series/61064-sousou-no-frieren/episodes": "episodes_frieren.html",
                 "https://shinden.pl/episode/61064-sousou-no-frieren/view/227851": "episode_players.html",
-            }[url]
+            }[url],
+            url,
         )
 
 
@@ -188,6 +190,21 @@ class TestSeriesRecord:
 
 
 @pytest.mark.unit
+class TestRecorder:
+    def test_replay_keeps_both_addresses_without_a_second_request(self):
+        final_url = "https://shinden.pl/titles/1-x?sig=SECRET"
+        live = FakeTransport().script(FakeResponse("page", final_url=final_url))
+        recorder = Recorder(live.open(EXTRACTOR_PROFILE))
+        url, params = "https://shinden.pl/series/1-x", {"strona": 1}
+        recorded = recorder.get(url, params=params)
+        replayed = recorder.replay().get(url, params=params)
+        assert (recorded.url, recorded.final_url) == (replayed.url, replayed.final_url) == (url, final_url)
+        assert list(recorder.answers) == [(url, (("strona", 1),))]
+        assert live.urls == [url]
+        assert "SECRET" not in repr(recorded)
+
+
+@pytest.mark.unit
 class TestLiveTestsReportOnce:
     """Runs the real live test functions on a stand-in session."""
 
@@ -258,7 +275,7 @@ class TestCheckSearchPagination:
 
             def get(url, headers=None, params=None):
                 requested.append(url)
-                return fake_response(pages[url].replace("<b>85</b>", f"<b>{total}</b>"))
+                return fake_response(pages[url].replace("<b>85</b>", f"<b>{total}</b>"), url=url)
 
             recorder = Recorder(SimpleNamespace(get=get))
             results = search.search_series(recorder, "one piece", cancel=RecordingCancel())

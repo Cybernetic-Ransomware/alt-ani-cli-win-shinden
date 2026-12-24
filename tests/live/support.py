@@ -3,7 +3,7 @@
 import statistics
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import parse_qs, urlsplit
 
 from alt_ani_core.dom import parse as parse_html
@@ -28,6 +28,7 @@ class Recorded:
     status_code: int
     text: str
     url: str
+    final_url: str = field(repr=False)
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
@@ -47,7 +48,7 @@ class Recorder:
             if self._live is None:
                 raise AssertionError(f"not recorded: {url} {params}")
             resp = self._live.get(url, headers=headers, params=params)
-            self.answers[key] = Recorded(resp.status_code, resp.text, url)
+            self.answers[key] = Recorded(resp.status_code, resp.text, url, resp.final_url)
         return self.answers[key]
 
     def replay(self) -> Recorder:

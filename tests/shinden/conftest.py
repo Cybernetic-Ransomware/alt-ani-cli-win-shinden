@@ -65,8 +65,8 @@ def diag_events(monkeypatch):
 def fake_response():
     """Build an HttpResponse double; status >= 400 makes raise_for_status() raise."""
 
-    def _make(text: str = "", status: int = 200) -> MagicMock:
-        resp = MagicMock(status_code=status, text=text)
+    def _make(text: str = "", status: int = 200, url: str = "") -> MagicMock:
+        resp = MagicMock(status_code=status, text=text, url=url, final_url=url)
         if status >= 400:
             resp.raise_for_status.side_effect = HttpStatusError(status)
         else:

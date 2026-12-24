@@ -1,4 +1,5 @@
 import io
+import traceback
 from unittest.mock import MagicMock, call
 
 import pytest
@@ -6,7 +7,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.networking import Response
 from yt_dlp.networking.exceptions import HTTPError
 
-from alt_ani_core import extract
+from alt_ani_core import diagnostics, extract
 from alt_ani_core.config import ExtractOptions
 from alt_ani_core.errors import AntiBotError, NoStreamError, ShindenXhrError, SourcesExhaustedError
 from alt_ani_core.events import (
@@ -21,7 +22,7 @@ from alt_ani_core.events import (
 )
 from alt_ani_core.models import EmbedURL, ExtractionFailure, FallbackPolicy, PlayerEntry, ResolvedStream
 from alt_ani_core.rules.health import HostState, Signal
-from alt_ani_core.testing import make_stream
+from alt_ani_core.testing import FakeResponse, make_stream
 
 SINGLE = FallbackPolicy.SINGLE
 WALK = FallbackPolicy.WALK
@@ -680,6 +681,25 @@ class TestRedaction:
         assert "SECRET" not in repr(sink.events)
         assert "SECRET" not in repr(exc_info.value) + str(exc_info.value) + repr(exc_info.value.attempts)
         assert extract_seam.call_args.args[0] == "https://vidawra.cc/e/abc123?t=EMBED_SECRET"
+
+    def test_a_redirect_target_stays_out_of_errors_events_and_the_log(
+        self, opened, transport, embed_seam, sink, tmp_path, monkeypatch
+    ):
+        _engine, session = opened()
+        embed_seam.return_value = _EMBED_X_A
+        final_url = "https://other.example/end/PATHSECRET?BARESECRET&sig=NAMEDSECRET"
+        transport.route(_EMBED_X_A.url, FakeResponse("denied", 403, final_url=final_url))
+        monkeypatch.setattr(extract.ytdlp_resolver, "resolve", MagicMock(side_effect=ValueError("no formats")))
+        log = diagnostics.configure(tmp_path / "diag")
+
+        with pytest.raises(SourcesExhaustedError) as exc_info:
+            session.resolve(_PLAYER)
+
+        written = log.read_text(encoding="utf-8")
+        assert "host=hostx.example ok=False" in written and "http_status=403" in written
+        shown = written + repr(sink.events) + "".join(traceback.format_exception(exc_info.value))
+        assert "SECRET" not in shown
+        assert "other.example" not in shown
 
     def test_extractor_fallback_notice_is_forwarded_as_an_event(self, session, embed_seam, extract_seam, sink):
         embed_seam.return_value = _EMBED

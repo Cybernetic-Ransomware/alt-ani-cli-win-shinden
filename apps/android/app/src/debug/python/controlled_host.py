@@ -38,6 +38,11 @@ class _Response:
         self.headers = headers
         self.url = url
 
+    @property
+    def final_url(self) -> str:
+        """Redirects are never followed, and the local server's own address must not show."""
+        return self.url
+
     def json(self) -> Any:
         try:
             return loads(self.text)

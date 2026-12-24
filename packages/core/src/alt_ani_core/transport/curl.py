@@ -35,6 +35,10 @@ class CurlResponse:
         self.headers: Mapping[str, str] = raw.headers
 
     @property
+    def final_url(self) -> str:
+        return self._raw.url
+
+    @property
     def text(self) -> str:
         return self._raw.text
 

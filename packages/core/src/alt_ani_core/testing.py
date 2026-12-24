@@ -3,9 +3,10 @@
 import json as json_module
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Self
+from urllib.parse import urlencode
 
 from alt_ani_core.cancel import CancelToken
 from alt_ani_core.errors import OperationCancelled
@@ -21,6 +22,7 @@ class FakeResponse:
     status_code: int = 200
     headers: Mapping[str, str] = field(default_factory=dict)
     url: str = ""
+    final_url: str = field(default="", repr=False)
 
     def json(self) -> Any:
         try:
@@ -48,15 +50,23 @@ Outcome = FakeResponse | str | BaseException
 Reply = Outcome | Callable[[FakeRequest], Outcome]
 
 
+def requested_url(url: str, params: Mapping[str, Any] | None) -> str:
+    if not params:
+        return url
+    base, hash_sign, fragment = url.partition("#")
+    separator = "?" if "?" not in base else "" if base.endswith(("?", "&")) else "&"
+    return f"{base}{separator}{urlencode(params)}{hash_sign}{fragment}"
+
+
 def _materialize(reply: Reply, request: FakeRequest) -> FakeResponse:
     outcome = reply if isinstance(reply, FakeResponse | str | BaseException) else reply(request)
     if isinstance(outcome, BaseException):
         raise outcome
     if isinstance(outcome, str):
-        return FakeResponse(text=outcome, url=request.url)
-    if not outcome.url:
-        outcome.url = request.url
-    return outcome
+        outcome = FakeResponse(text=outcome)
+    final_url = outcome.final_url or requested_url(request.url, request.params)
+    # a copy, because one routed response may answer several requests
+    return replace(outcome, url=outcome.url or request.url, final_url=final_url)
 
 
 def _prefix(prefix: str) -> Callable[[FakeRequest], bool]:

@@ -40,10 +40,17 @@ class HttpStatusError(TransportError):
 
 
 class HttpResponse(Protocol):
+    """``url`` is the caller's address without ``params`` (Android's debug host keeps them); errors carry only this one."""
+
     status_code: int
     text: str
     headers: Mapping[str, str]
     url: str
+
+    @property
+    def final_url(self) -> str:
+        """Where the response came from, ``params`` and redirects included; may hold tokens, so never log or display it."""
+        ...
 
     def json(self) -> Any: ...
 
