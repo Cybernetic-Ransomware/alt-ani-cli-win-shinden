@@ -635,6 +635,17 @@ def select_access_blocked_action() -> Literal["episodes", "browser"] | None:
     )
 
 
+def select_sources_exhausted_action(*, offer_skip: bool) -> Literal["episodes", "browser", "skip"] | None:
+    _se = _M["sources_exhausted"]
+    keys = ["episodes", "browser", "skip"] if offer_skip else ["episodes", "browser"]
+    return _run_keyed_picker(  # type: ignore[return-value]
+        [(k, _se["options"][k]) for k in keys],
+        prompt=_se["message"],
+        instruction=_se["instruction"],
+        fallback_invalid=_se["fallback_invalid"].format(n=len(keys)),
+    )
+
+
 def select_start_mode(
     watch_count: int = 0, download_count: int = 0
 ) -> Literal["search", "resume_watch", "resume_download", "url", "quit", "version"] | None:

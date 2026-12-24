@@ -75,6 +75,7 @@ progress:
   player_failed_long: "Player {player} (ep {number:g}) nie zadziałał: {exc}"
   player_failed_short: "Player {player} nie zadziałał — wybierz inny:"
   no_player_worked: "Żaden player nie zadziałał dla odcinka {number:g} — pomijam."
+  sources_exhausted: "Nie udało się uzyskać strumienia z żadnego z wybranych źródeł dla odcinka {number:g}."
   download_failed: "Pobieranie z playera {player} nie powiodło się."
   pin_no_match: "Przypiętego źródła nie ma w odcinku {number:g}."
   host_deferred: "Host {host} jest chwilowo niedostępny w tej sesji — odkładam próbę."
@@ -203,6 +204,14 @@ menu:
       browser: "Otwórz odcinek w przeglądarce"
     instruction: "↑↓ = nawigacja  |  Enter = wybierz  |  ESC = wróć do odcinków"
     fallback_invalid: "  Wpisz liczbę 1–2."
+  sources_exhausted:
+    message: "Co dalej?"
+    options:
+      episodes: "Wróć do odcinków"
+      browser: "Otwórz odcinek w przeglądarce"
+      skip: "Pomiń odcinek i kontynuuj"
+    instruction: "↑↓ = nawigacja  |  Enter = wybierz  |  ESC = wróć do odcinków"
+    fallback_invalid: "  Wpisz liczbę 1–{n}."
   quality:
     default_prompt: "Wybierz jakość"
     label_best: "best  (najwyższa dostępna — {top})"
