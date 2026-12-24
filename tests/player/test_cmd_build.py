@@ -71,6 +71,26 @@ class TestBuildMpv:
         cmd = build_mpv(_stream(), title="X")
         assert "--stream-lavf-o=reconnect=1,reconnect_streamed=1" in cmd
 
+    @pytest.mark.parametrize("no_detach", [True, False])
+    def test_hls_appends_only_the_persistent_connection_override(self, no_detach):
+        url = "https://cdn.example.com/stream/abc?token=T"
+        cmd = build_mpv(_stream(url=url, protocol=StreamProtocol.HLS, container=None), title="X", no_detach=no_detach)
+        assert [arg for arg in cmd if arg.startswith("--demuxer-lavf-o")] == ["--demuxer-lavf-o-append=http_persistent=0"]
+        assert cmd.count("--stream-lavf-o=reconnect=1,reconnect_streamed=1") == 1
+        assert cmd[1] == url
+
+    @pytest.mark.parametrize(
+        ("protocol", "url"),
+        [
+            (StreamProtocol.PROGRESSIVE, "https://cdn.example.com/ep1.mp4?from=master.m3u8"),
+            (StreamProtocol.DASH, "https://cdn.example.com/manifest.mpd"),
+        ],
+    )
+    def test_other_protocols_keep_persistent_connections(self, protocol, url):
+        cmd = build_mpv(_stream(url=url, protocol=protocol), title="X")
+        assert not any(arg.startswith("--demuxer-lavf-o") for arg in cmd)
+        assert "--stream-lavf-o=reconnect=1,reconnect_streamed=1" in cmd
+
     def test_stream_url_is_passed_verbatim(self):
         cmd = build_mpv(_stream(url="https://cdn.example.com/master.m3u8?token=T", protocol=StreamProtocol.HLS), title="X")
         assert cmd[:2] == ["mpv.exe", "https://cdn.example.com/master.m3u8?token=T"]
@@ -178,7 +198,9 @@ class TestBuildVlc:
 
     def test_extra_headers_add_no_vlc_options(self):
         headers = {"user-agent": "UA1", "referer": "https://r.example/", "Origin": "https://o.example", "X-A": "1"}
-        cmd = build_vlc(_stream(url="https://cdn.example.com/v.m3u8", headers=headers), title="Show [1]")
+        cmd = build_vlc(
+            _stream(url="https://cdn.example.com/v.m3u8", protocol=StreamProtocol.HLS, headers=headers), title="Show [1]"
+        )
         assert cmd == [
             "vlc.exe",
             "https://cdn.example.com/v.m3u8",
