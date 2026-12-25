@@ -6,6 +6,7 @@ from alt_ani_core.extract.common import (
     ExtractError,
     Stream,
     StreamProtocol,
+    normalize_stream_url,
     single_stream,
 )
 from alt_ani_core.messages import MESSAGES as EXCEPTIONS
@@ -31,17 +32,15 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
 
     html = resp.text
 
-    m = _ROBOT_RE.search(html)
-    if m:
-        path = m.group(1) + m.group(2).strip()
-        if path.startswith("//"):
-            path = "https:" + path
-        elif not path.startswith("http"):
-            path = "https://streamtape.com" + path
-        return single_stream(path, {"Referer": embed_url, "User-Agent": USER_AGENT}, StreamProtocol.PROGRESSIVE)
+    if m := _ROBOT_RE.search(html):
+        source = m.group(1) + m.group(2).strip()
+    elif m := _DIRECT_RE.search(html):
+        source = m.group(1)
+    else:
+        source = None
 
-    m2 = _DIRECT_RE.search(html)
-    if m2:
-        return single_stream(m2.group(1), {"Referer": embed_url, "User-Agent": USER_AGENT}, StreamProtocol.PROGRESSIVE)
+    url = normalize_stream_url(source, resp.final_url) if source else None
+    if url:
+        return single_stream(url, {"Referer": embed_url, "User-Agent": USER_AGENT}, StreamProtocol.PROGRESSIVE)
 
     raise ExtractError(EXCEPTIONS["streamtape"]["no_token"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)

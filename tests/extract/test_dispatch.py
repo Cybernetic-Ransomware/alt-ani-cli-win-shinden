@@ -447,6 +447,47 @@ class TestMp4uploadRelativeSource:
 
 
 @pytest.mark.unit
+class TestStreamtapeRelativeSource:
+    _URL = "https://streamtape.com/e/abc?in=EMBED_SECRET"
+    _FINAL = "https://b.example/player/v2/index.html?sig=DOC_SECRET#DOC_FRAGMENT"
+
+    @pytest.mark.parametrize("host", ["streamtape.com", "www.streamtape.com", "streamtape.to", "streamtape.xyz"])
+    def test_relative_source_after_redirect_resolves_without_fallback(self, host):
+        embed_url = f"https://{host}/e/abc"
+        reply = FakeResponse("robotlink.innerHTML = '../get_video?id=a' + '&token=MEDIA_TOKEN'", final_url=self._FINAL)
+        transport = FakeTransport().script(reply)
+        on_fallback = MagicMock()
+        with patch("alt_ani_core.extract.ytdlp_resolver.resolve") as mock_ytdlp:
+            stream = resolve(embed_url, _REFERER, transport=transport, on_fallback=on_fallback)
+        assert stream.default.url == "https://b.example/player/get_video?id=a&token=MEDIA_TOKEN"
+        assert stream.default.headers["Referer"] == embed_url
+        assert transport.urls == [embed_url]
+        mock_ytdlp.assert_not_called()
+        on_fallback.assert_not_called()
+
+    def test_rejected_source_falls_back_once_without_leaking(self):
+        body = "robotlink.innerHTML = 'https://cdn.example:URL_SECRET/get_video?id=a' + '&token=MEDIA_TOKEN'"
+        transport = FakeTransport().script(FakeResponse(body, final_url=self._FINAL))
+        on_fallback = MagicMock()
+        with (
+            patch("alt_ani_core.extract.ytdlp_resolver.resolve", side_effect=Exception("nope")) as mock_ytdlp,
+            pytest.raises(NoStreamError) as exc_info,
+        ):
+            resolve(self._URL, _REFERER, transport=transport, on_fallback=on_fallback)
+
+        assert transport.urls == [self._URL]
+        mock_ytdlp.assert_called_once_with(self._URL, _REFERER, None)
+        on_fallback.assert_called_once()
+        event, host, exc_text = on_fallback.call_args.args
+        assert (event, host) == ("extractor_fallback", "streamtape.com")
+        failure = exc_info.value.failure
+        assert (failure.layer, failure.category, failure.used_fallback) == ("custom", CATEGORY_PARSER_DRIFT, True)
+        assert "EMBED_SECRET" not in exc_text + str(exc_info.value)
+        shown = exc_text + "".join(traceback.format_exception(exc_info.value))
+        assert [s for s in ("DOC_SECRET", "DOC_FRAGMENT", "URL_SECRET", "MEDIA_TOKEN", "b.example") if s in shown] == []
+
+
+@pytest.mark.unit
 class TestDoodEmbedRestriction:
     _URL = "https://dood.yt/e/testfilecode?token=SECRET"
     _BODY = "Video embed restricted for this domain"
