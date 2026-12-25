@@ -1,11 +1,16 @@
 """Tests for extract/dood.py — stream URL resolver."""
 
-from contextlib import contextmanager
-from unittest.mock import MagicMock, call, patch
+import traceback
+from unittest.mock import call, patch
 
 import pytest
 
-from alt_ani_cli.extract.dood import resolve
+from alt_ani_core.config import USER_AGENT
+from alt_ani_core.extract.common import CATEGORY_PARSER_DRIFT, ExtractError, FinalExtractError
+from alt_ani_core.extract.dood import resolve
+from alt_ani_core.models import StreamProtocol
+from alt_ani_core.testing import FakeResponse, FakeTransport
+from alt_ani_core.transport.api import EXTRACTOR_PROFILE
 
 _EMBED = "https://dood.la/e/xyz"
 _REFERER = "https://shinden.pl/"
@@ -25,46 +30,33 @@ $.get('/pass_md5/12/abc-DEF_9', function(data) { makePlay(data); });
 
 _PAGE_NO_PASS_MD5 = "<html><body>no pass_md5 here</body></html>"
 
+_EMBED_RESTRICTED = "Video embed restricted for this domain"
+
 _PASS_MD5_RESPONSE = "https://d1.dood.video/seg"
-
-
-def _make_session_patch(responses: list[str]):
-    resps = [
-        MagicMock(status_code=200, text=t, **{"raise_for_status.return_value": None})
-        for t in responses
-    ]
-    session = MagicMock()
-    session.get.side_effect = resps
-    session.__enter__ = lambda s: session
-    session.__exit__ = MagicMock(return_value=False)
-
-    @contextmanager
-    def _ctx():
-        with patch("alt_ani_cli.extract.dood.cffi_requests.Session", return_value=session):
-            yield session
-
-    return _ctx()
 
 
 @pytest.mark.unit
 class TestResolveDood:
-    def test_happy_path_url_and_headers(self):
-        with (
-            _make_session_patch([_PAGE_WITH_TOKEN, _PASS_MD5_RESPONSE]) as session,
-            patch("alt_ani_cli.extract.dood.time.time", return_value=1000.0),
-        ):
-            stream = resolve(_EMBED, _REFERER)
+    def test_happy_path_url_and_headers(self, fake_session):
+        session = fake_session(get=[_PAGE_WITH_TOKEN, _PASS_MD5_RESPONSE])
+        with patch("alt_ani_core.extract.dood.time.time", return_value=1000.0):
+            stream = resolve(_EMBED, _REFERER, session.transport)
 
-        assert stream.url == "https://d1.dood.video/seg?token=tok123abc&expiry=1000000"
-        assert stream.headers.get("Referer") == "https://dood.la/"
-        assert stream.ext == "mp4"
+        assert stream.default.url == "https://d1.dood.video/seg?token=tok123abc&expiry=1000000"
+        assert stream.default.headers.get("Referer") == "https://dood.la/"
+        assert stream.default.protocol is StreamProtocol.PROGRESSIVE
+        assert stream.default.container == "mp4"
+        assert stream.labels == ()
 
-    def test_happy_path_second_request_url_and_headers(self):
-        with (
-            _make_session_patch([_PAGE_WITH_TOKEN, _PASS_MD5_RESPONSE]) as session,
-            patch("alt_ani_cli.extract.dood.time.time", return_value=1000.0),
-        ):
-            resolve(_EMBED, _REFERER)
+    def test_opens_one_extractor_session(self, fake_session):
+        session = fake_session(get=[_PAGE_WITH_TOKEN, _PASS_MD5_RESPONSE])
+        resolve(_EMBED, _REFERER, session.transport)
+        session.transport.open.assert_called_once_with(EXTRACTOR_PROFILE)
+
+    def test_happy_path_second_request_url_and_headers(self, fake_session):
+        session = fake_session(get=[_PAGE_WITH_TOKEN, _PASS_MD5_RESPONSE])
+        with patch("alt_ani_core.extract.dood.time.time", return_value=1000.0):
+            resolve(_EMBED, _REFERER, session.transport)
 
         second_call = session.get.call_args_list[1]
         assert second_call == call(
@@ -76,24 +68,176 @@ class TestResolveDood:
             },
         )
 
-    def test_no_token_in_page_url_has_no_query(self):
-        with (
-            _make_session_patch([_PAGE_NO_TOKEN, _PASS_MD5_RESPONSE]),
-            patch("alt_ani_cli.extract.dood.time.time", return_value=1000.0),
-        ):
-            stream = resolve(_EMBED, _REFERER)
-        assert stream.url == _PASS_MD5_RESPONSE
+    def test_no_token_in_page_url_has_no_query(self, fake_session):
+        session = fake_session(get=[_PAGE_NO_TOKEN, _PASS_MD5_RESPONSE])
+        with patch("alt_ani_core.extract.dood.time.time", return_value=1000.0):
+            stream = resolve(_EMBED, _REFERER, session.transport)
+        assert stream.default.url == _PASS_MD5_RESPONSE
 
-    def test_no_pass_md5_raises_value_error_after_one_request(self):
-        with _make_session_patch([_PAGE_NO_PASS_MD5]) as session:
-            with pytest.raises(ValueError, match="dood") as exc_info:
-                resolve(_EMBED, _REFERER)
+    def test_extensionless_url_is_progressive_mp4(self, fake_session):
+        session = fake_session(get=[_PAGE_NO_TOKEN, _PASS_MD5_RESPONSE])
+        stream = resolve(_EMBED, _REFERER, session.transport)
+        assert stream.default.protocol is StreamProtocol.PROGRESSIVE
+        assert stream.default.container == "mp4"
+
+    def test_no_pass_md5_raises_value_error_after_one_request(self, fake_session):
+        session = fake_session(get=[_PAGE_NO_PASS_MD5])
+        with pytest.raises(ValueError, match="dood") as exc_info:
+            resolve(_EMBED, _REFERER, session.transport)
         assert session.get.call_count == 1
         assert exc_info.value.category == "parser_drift"
+        assert not isinstance(exc_info.value, FinalExtractError)
 
-    def test_bad_base_url_raises_before_http(self):
-        with _make_session_patch([]) as session:
-            with pytest.raises(ValueError, match="dood") as exc_info:
-                resolve("not-a-url", _REFERER)
+    @pytest.mark.parametrize("body", [_EMBED_RESTRICTED, f"\r\n\t {_EMBED_RESTRICTED} \n"])
+    def test_embed_restriction_is_final_after_one_request(self, fake_session, body):
+        session = fake_session(get=[body])
+        with pytest.raises(FinalExtractError) as exc_info:
+            resolve(_EMBED, _REFERER, session.transport)
+        assert session.get.call_count == 1
+        assert (exc_info.value.category, exc_info.value.http_status) == ("no_stream_url", None)
+
+    def test_bad_base_url_raises_before_http(self, fake_session):
+        session = fake_session()
+        with pytest.raises(ValueError, match="dood") as exc_info:
+            resolve("not-a-url", _REFERER, session.transport)
+        session.transport.open.assert_not_called()
         session.get.assert_not_called()
         assert exc_info.value.category == "parser_drift"
+
+
+@pytest.mark.unit
+class TestResolveDoodFixture:
+    _EMBED = "https://dood.example/e/testfilecode"
+
+    def test_embed_and_pass_md5_fixtures_resolve_to_tokenized_url(self, fake_session, load_fixture):
+        session = fake_session(get=[load_fixture("dood_embed.html"), load_fixture("dood_pass_md5.txt")])
+        with patch("alt_ani_core.extract.dood.time.time", return_value=1700000000.0):
+            stream = resolve(self._EMBED, _REFERER, session.transport)
+
+        assert stream.default.url == "https://cdn.example/stream/testfilecode~?token=testtokenAbc123&expiry=1700000000000"
+        assert stream.default.protocol is StreamProtocol.PROGRESSIVE
+        assert stream.default.container == "mp4"
+        assert stream.default.headers["Referer"] == "https://dood.example/"
+        assert "User-Agent" in stream.default.headers
+
+        embed_call, pass_call = session.get.call_args_list
+        assert embed_call.args == (self._EMBED,)
+        assert embed_call.kwargs["headers"]["Referer"] == _REFERER
+        assert pass_call.args == ("https://dood.example/pass_md5/42-1700000000-testhash/testfilecode",)
+        assert pass_call.kwargs["headers"]["Referer"] == self._EMBED
+        assert pass_call.kwargs["headers"]["X-Requested-With"] == "XMLHttpRequest"
+
+    @pytest.mark.parametrize("wrapped", [f"<!-- {_EMBED_RESTRICTED} -->", f"<script>var m = '{_EMBED_RESTRICTED}';</script>"])
+    def test_restriction_text_inside_a_working_page_is_ignored(self, fake_session, load_fixture, wrapped):
+        page = load_fixture("dood_embed.html").replace("</body>", f"{wrapped}</body>")
+        session = fake_session(get=[page, load_fixture("dood_pass_md5.txt")])
+        stream = resolve(self._EMBED, _REFERER, session.transport)
+        assert stream.default.url.startswith("https://cdn.example/stream/testfilecode~?token=testtokenAbc123&expiry=")
+
+
+_REDIRECTED_EMBED = "https://a.example/e/testfilecode?sig=EMBED_SECRET"
+_SECRETS = ("PATH_SECRET", "QUERY_SECRET", "FRAGMENT_SECRET", "USER_SECRET", "PORT_SECRET", "HOST_SECRET")
+
+
+@pytest.mark.unit
+class TestResolveDoodAfterRedirect:
+    def _resolve(self, load_fixture, embed, final_url, *, pass_final_url=""):
+        transport = FakeTransport().script(
+            FakeResponse(load_fixture("dood_embed.html"), final_url=final_url),
+            FakeResponse(load_fixture("dood_pass_md5.txt"), final_url=pass_final_url),
+        )
+        with patch("alt_ani_core.extract.dood.time.time", return_value=1700000000.0):
+            return resolve(embed, _REFERER, transport), transport
+
+    def _assert_contract(self, stream, transport, *, embed, origin, pass_referer):
+        embed_request, pass_request = transport.requests
+        assert (embed_request.method, embed_request.url) == ("GET", embed)
+        assert embed_request.headers == {"Referer": _REFERER, "User-Agent": USER_AGENT}
+        assert (pass_request.method, pass_request.url) == (
+            "GET",
+            f"{origin}/pass_md5/42-1700000000-testhash/testfilecode",
+        )
+        assert pass_request.headers == {
+            "Referer": pass_referer,
+            "User-Agent": USER_AGENT,
+            "X-Requested-With": "XMLHttpRequest",
+        }
+        assert [session.profile for session in transport.sessions] == [EXTRACTOR_PROFILE]
+        (variant,) = stream.variants
+        assert variant.url == "https://cdn.example/stream/testfilecode~?token=testtokenAbc123&expiry=1700000000000"
+        assert variant.headers == {"Referer": f"{origin}/", "User-Agent": USER_AGENT}
+        assert (variant.protocol, variant.container) == (StreamProtocol.PROGRESSIVE, "mp4")
+
+    @pytest.mark.parametrize(
+        ("embed", "final_url", "origin"),
+        [
+            pytest.param(_REDIRECTED_EMBED, "https://a.example/player/v2/index.html", "https://a.example", id="new-directory"),
+            pytest.param(_REDIRECTED_EMBED, "https://b.example/e/testfilecode", "https://b.example", id="new-host"),
+            pytest.param(
+                "http://a.example/e/testfilecode",
+                "https://a.example:8443/e/testfilecode",
+                "https://a.example:8443",
+                id="scheme-port",
+            ),
+            pytest.param(
+                _REDIRECTED_EMBED, "http://[2001:db8::1]:8080/e/testfilecode", "http://[2001:db8::1]:8080", id="ipv6-port"
+            ),
+            pytest.param(
+                _REDIRECTED_EMBED,
+                "https://b.example/PATH_SECRET/x?sig=QUERY_SECRET&u=https://c.example/#FRAGMENT_SECRET",
+                "https://b.example",
+                id="secrets",
+            ),
+            pytest.param(_REDIRECTED_EMBED, "https://b.example?sig=QUERY_SECRET", "https://b.example", id="query-without-path"),
+        ],
+    )
+    def test_final_origin_replaces_the_embed_address(self, load_fixture, embed, final_url, origin):
+        stream, transport = self._resolve(load_fixture, embed, final_url)
+        self._assert_contract(stream, transport, embed=embed, origin=origin, pass_referer=f"{origin}/")
+
+    def test_unchanged_address_keeps_the_embed_url_as_referer(self, load_fixture):
+        stream, transport = self._resolve(load_fixture, _REDIRECTED_EMBED, _REDIRECTED_EMBED)
+        self._assert_contract(
+            stream, transport, embed=_REDIRECTED_EMBED, origin="https://a.example", pass_referer=_REDIRECTED_EMBED
+        )
+
+    @pytest.mark.parametrize(
+        ("final_url", "origin", "pass_referer"),
+        [
+            (_REDIRECTED_EMBED, "https://a.example", _REDIRECTED_EMBED),
+            ("https://b.example/e/testfilecode", "https://b.example", "https://b.example/"),
+        ],
+        ids=["embed-not-redirected", "embed-redirected"],
+    )
+    def test_redirect_of_the_second_request_does_not_change_the_origin(self, load_fixture, final_url, origin, pass_referer):
+        stream, transport = self._resolve(
+            load_fixture, _REDIRECTED_EMBED, final_url, pass_final_url="https://c.example/other/pass?sig=QUERY_SECRET"
+        )
+        self._assert_contract(stream, transport, embed=_REDIRECTED_EMBED, origin=origin, pass_referer=pass_referer)
+
+    @pytest.mark.parametrize(
+        "final_url",
+        [
+            pytest.param("ftp://b.example/PATH_SECRET", id="scheme"),
+            pytest.param("https:///PATH_SECRET", id="no-host"),
+            pytest.param("https://:8443/PATH_SECRET", id="port-without-host"),
+            pytest.param("https://b.example:PORT_SECRET/e", id="port-not-a-number"),
+            pytest.param("https://b.example:99999/PATH_SECRET", id="port-out-of-range"),
+            pytest.param("https://USER_SECRET:pw@b.example/e", id="credentials"),
+            pytest.param("https://@b.example/PATH_SECRET", id="empty-credentials"),
+            pytest.param("https://[::1/PATH_SECRET", id="broken-ipv6"),
+            pytest.param("https://HOST_SECRET\u2100.example/e", id="host-changed-by-nfkc"),
+        ],
+    )
+    def test_unusable_final_address_stops_before_the_second_request(self, load_fixture, final_url):
+        transport = FakeTransport().script(FakeResponse(load_fixture("dood_embed.html"), final_url=final_url))
+        with pytest.raises(ExtractError, match="dood") as exc_info:
+            resolve(_REDIRECTED_EMBED, _REFERER, transport)
+        err = exc_info.value
+        assert transport.urls == [_REDIRECTED_EMBED]
+        assert (err.category, err.http_status) == (CATEGORY_PARSER_DRIFT, None)
+        assert not isinstance(err, FinalExtractError)
+        # urllib puts the host or port into its own message, so it must not stay reachable from the error
+        assert err.__cause__ is None and err.__context__ is None
+        shown = str(err) + repr(err) + "".join(traceback.format_exception(err))
+        assert [s for s in (*_SECRETS, final_url) if s in shown] == []
