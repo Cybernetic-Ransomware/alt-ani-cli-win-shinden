@@ -300,10 +300,11 @@ class TestResolveAfterRedirect:
             ('sources: [{file:"#preview.mp4"}]', f"{_FINAL}?sig=FINAL_SECRET"),
             ('"hls4":"#master.m3u8"', f"{_FINAL}?sig=FINAL_SECRET"),
             ('var cfg = {file: "/media/archive/episode-006.mp4"};', "https://user:FINAL_SECRET@b.example/player"),
+            ('sources: [{file:"https:///main.mp4"}]', f"{_FINAL}?sig=FINAL_SECRET"),
         ],
-        ids=["sources-fragment", "hls-fragment", "file-inherited-login"],
+        ids=["sources-fragment", "hls-fragment", "file-inherited-login", "sources-missing-host"],
     )
-    def test_source_that_would_inherit_final_url_secrets_is_parser_drift(self, body, final_url):
+    def test_source_that_would_inherit_from_the_final_url_is_parser_drift(self, body, final_url):
         with pytest.raises(ExtractError) as exc_info:
             resolve(_REDIRECTED_EMBED, _REFERER, FakeTransport().script(FakeResponse(body, final_url=final_url)))
         assert exc_info.value.category == CATEGORY_PARSER_DRIFT

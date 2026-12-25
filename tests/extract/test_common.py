@@ -40,6 +40,11 @@ class TestNormalizeStreamUrl:
             ("//cdn.example:183/video.mp4", "https://cdn.example:183/video.mp4"),
             ("?file=video.mp4", "https://b.example:8443/player/v2/index.html?file=video.mp4"),
             ("../v.mp4?b=%2F2&a=1&flag#t=5", "https://b.example:8443/player/v.mp4?b=%2F2&a=1&flag#t=5"),
+            ("my video.mp4", "https://b.example:8443/player/v2/my video.mp4"),
+            ("media//v.mp4", "https://b.example:8443/player/v2/media//v.mp4"),
+            ("../media///v.mp4", "https://b.example:8443/player/media///v.mp4"),
+            ("media//../v.mp4?u=//x", "https://b.example:8443/player/v2/media/v.mp4?u=//x"),
+            ("/media//v.mp4", "https://b.example:8443/media//v.mp4"),
         ],
     )
     def test_reference_is_resolved_against_the_document(self, url, expected):
@@ -52,12 +57,39 @@ class TestNormalizeStreamUrl:
     def test_absolute_url_does_not_depend_on_the_document(self, url, document):
         assert normalize_stream_url(url, document) == url
 
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [("v.mp4", "https://b.example/a//b/v.mp4"), ("../v.mp4", "https://b.example/a//v.mp4")],
+    )
+    def test_empty_segments_of_the_document_path_are_kept(self, url, expected):
+        assert normalize_stream_url(url, "https://b.example/a//b/index.html") == expected
+
     def test_scheme_relative_url_takes_the_document_scheme(self):
         assert normalize_stream_url("//cdn.example/video.mp4", "http://b.example/e/x") == "http://cdn.example/video.mp4"
 
     @pytest.mark.parametrize("url", ["", " \t\n", "#preview.mp4", " #preview.mp4", "https:#preview.mp4", "?#preview.mp4", "//"])
     def test_reference_that_would_repeat_the_document_address_is_rejected(self, url):
         assert normalize_stream_url(url, _DOCUMENT) is None
+
+    @pytest.mark.parametrize("document", [_DOCUMENT, "http://b.example/e/x"])
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https:///v.mp4",
+            "http:///v.mp4",
+            "https:/v.mp4",
+            "https:v.mp4",
+            "///v.mp4",
+            "/\t//v.mp4",
+            r"https:\/\/\/v.mp4",
+            "https://cdn example/movie.mp4",
+            "//cdn example/movie.mp4",
+            "https://cdn\u00a0example/movie.mp4",
+            "https://cdn\t.example/movie.mp4",
+        ],
+    )
+    def test_missing_or_malformed_host_is_not_taken_from_the_document(self, url, document):
+        assert normalize_stream_url(url, document) is None
 
     @pytest.mark.parametrize(
         ("url", "document"),

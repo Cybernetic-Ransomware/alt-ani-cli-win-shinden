@@ -179,9 +179,10 @@ class TestResolveRelativeSource:
             ("player.src('#preview.mp4')", _FINAL),
             ('var cfg = {file: "/media/video.mp4"};', "https://user:DOC_SECRET@b.example/player"),
             ("player.src('https://cdn.example:URL_SECRET/video.mp4')", _FINAL),
+            ("player.src('https:///URL_SECRET/video.mp4')", _FINAL),
             ("player.src('#preview.mp4');" + _base64_page("https://cdn.example/other/video.mp4"), _FINAL),
         ],
-        ids=["fragment", "inherited-login", "bad-port", "base64-is-no-substitute"],
+        ids=["fragment", "inherited-login", "bad-port", "missing-host", "base64-is-no-substitute"],
     )
     def test_unusable_source_is_parser_drift_without_secrets(self, body, final_url):
         transport = FakeTransport().script(FakeResponse(body, final_url=final_url))
