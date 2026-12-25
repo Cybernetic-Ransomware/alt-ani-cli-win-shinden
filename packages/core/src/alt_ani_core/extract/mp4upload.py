@@ -6,6 +6,7 @@ from alt_ani_core.extract.common import (
     CATEGORY_PARSER_DRIFT,
     ExtractError,
     Stream,
+    normalize_stream_url,
     single_stream,
     sniff_protocol,
 )
@@ -32,11 +33,11 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
 
     m = _PLAYER_SRC_RE.search(html) or _FILE_RE.search(html)
     if m:
-        return single_stream(m.group(1), {"Referer": embed_url, "User-Agent": USER_AGENT}, sniff_protocol(m.group(1)))
-
-    # Some mp4upload variants base64-encode the URL
-    b64_match = re.search(r'"file"\s*:\s*"([A-Za-z0-9+/=]{30,})"', html)
-    if b64_match:
+        url = normalize_stream_url(m.group(1), resp.final_url)
+        if url:
+            return single_stream(url, {"Referer": embed_url, "User-Agent": USER_AGENT}, sniff_protocol(url))
+    elif b64_match := re.search(r'"file"\s*:\s*"([A-Za-z0-9+/=]{30,})"', html):
+        # Some mp4upload variants base64-encode the URL
         try:
             decoded = base64.b64decode(b64_match.group(1)).decode("utf-8")
             if decoded.startswith("http"):

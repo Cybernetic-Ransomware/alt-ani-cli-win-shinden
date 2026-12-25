@@ -2,6 +2,7 @@
 
 import base64
 import io
+import traceback
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -397,6 +398,52 @@ class TestResolveDispatch:
         assert stream.default.url == "https://b.example/player/v2/media/master.m3u8"
         mock_ytdlp.assert_not_called()
         on_fallback.assert_not_called()
+
+
+@pytest.mark.unit
+class TestMp4uploadRelativeSource:
+    _URL = "https://www.mp4upload.com/embed-abc.html?in=EMBED_SECRET"
+    _FINAL = "https://b.example/player/v2/index.html?sig=DOC_SECRET#DOC_FRAGMENT"
+
+    def test_relative_source_after_redirect_resolves_without_fallback(self):
+        reply = FakeResponse("player.src('../media/video.mp4?t=MEDIA_TOKEN')", final_url=self._FINAL)
+        transport = FakeTransport().script(reply)
+        on_fallback = MagicMock()
+        with patch("alt_ani_core.extract.ytdlp_resolver.resolve") as mock_ytdlp:
+            stream = resolve(self._URL, _REFERER, transport=transport, on_fallback=on_fallback)
+        assert stream.default.url == "https://b.example/player/media/video.mp4?t=MEDIA_TOKEN"
+        assert transport.urls == [self._URL]
+        mock_ytdlp.assert_not_called()
+        on_fallback.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("source", "final_url"),
+        [
+            ("#MEDIA_TOKEN.mp4", _FINAL),
+            ("/media/video.mp4?t=MEDIA_TOKEN", "https://user:DOC_SECRET@b.example/player"),
+            ("https://cdn.example:MEDIA_TOKEN/video.mp4", _FINAL),
+        ],
+        ids=["fragment", "inherited-login", "bad-port"],
+    )
+    def test_rejected_source_falls_back_without_leaking(self, source, final_url):
+        transport = FakeTransport().script(FakeResponse(f"player.src('{source}')", final_url=final_url))
+        on_fallback = MagicMock()
+        with (
+            patch("alt_ani_core.extract.ytdlp_resolver.resolve", side_effect=Exception("nope")) as mock_ytdlp,
+            pytest.raises(NoStreamError) as exc_info,
+        ):
+            resolve(self._URL, _REFERER, transport=transport, on_fallback=on_fallback)
+
+        assert transport.urls == [self._URL]
+        mock_ytdlp.assert_called_once_with(self._URL, _REFERER, None)
+        on_fallback.assert_called_once()
+        event, host, exc_text = on_fallback.call_args.args
+        assert (event, host) == ("extractor_fallback", "www.mp4upload.com")
+        failure = exc_info.value.failure
+        assert (failure.layer, failure.category, failure.used_fallback) == ("custom", CATEGORY_PARSER_DRIFT, True)
+        assert "EMBED_SECRET" not in exc_text + str(exc_info.value)
+        shown = exc_text + "".join(traceback.format_exception(exc_info.value))
+        assert [s for s in ("DOC_SECRET", "DOC_FRAGMENT", "MEDIA_TOKEN", "b.example") if s in shown] == []
 
 
 @pytest.mark.unit
