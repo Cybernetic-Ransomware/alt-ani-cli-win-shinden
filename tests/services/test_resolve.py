@@ -668,12 +668,36 @@ class TestEmbedCache:
 
 @pytest.mark.unit
 class TestRefusedApiStreamUrl:
-    def test_walk_moves_on_and_only_the_working_host_is_healthy(self, opened, transport, embed_seam, diag, sink, monkeypatch):
-        embed_a = EmbedURL(url="https://vidara.to/e/a1", referer="https://shinden.pl/")
+    @pytest.mark.parametrize(
+        ("embed_url", "api", "body"),
+        [
+            (
+                "https://vidara.to/e/a1",
+                "https://vidara.to/",
+                '{"streaming_url": "https://cdn.example:PORT_SECRET/v.m3u8?t=QUERY_SECRET"}',
+            ),
+            (
+                "https://flyf.lat/embed/a1",
+                "https://api.flyfile.app/",
+                '{"url": "https://cdn.example/PATH_SECRET?t=QUERY_SECRET", "token": "TOKEN_SECRET"}',
+            ),
+            (
+                "https://flyf.lat/embed/a1",
+                "https://api.flyfile.app/",
+                '{"url": "https://cdn.example/PATH_SECRET", "token": ["TOKEN_SECRET"]}',
+            ),
+        ],
+        ids=["vidara", "flyf-base", "flyf-token"],
+    )
+    def test_walk_moves_on_and_only_the_working_host_is_healthy(
+        self, opened, transport, embed_seam, diag, sink, monkeypatch, embed_url, api, body
+    ):
+        host_a = embed_url.split("/")[2]
+        embed_a = EmbedURL(url=embed_url, referer="https://shinden.pl/")
         embed_b = EmbedURL(url="https://playmate.to/embed/b1", referer="https://shinden.pl/")
         engine, session = opened()
         embed_seam.side_effect = _embeds({"a1": embed_a, "b1": embed_b})
-        transport.route("https://vidara.to/", '{"streaming_url": "https://cdn.example:PORT_SECRET/v.m3u8?t=QUERY_SECRET"}')
+        transport.route(api, body)
         transport.route("https://playmate.to/", '{"sx": "https://cdn.example/hls/b/master.txt"}')
         ytdlp = MagicMock(side_effect=ExtractError("Unsupported URL", "unsupported_host"))
         monkeypatch.setattr(extract.ytdlp_resolver, "resolve", ytdlp)
@@ -682,14 +706,14 @@ class TestRefusedApiStreamUrl:
 
         assert (resolved.source, resolved.stream.default.url) == (_PLAYER_B, "https://cdn.example/hls/b/master.txt")
         assert [c.args[0] for c in ytdlp.call_args_list] == [embed_a.url]
-        assert engine.health.state("vidara.to") == HostState.UNKNOWN
+        assert engine.health.state(host_a) == HostState.UNKNOWN
         assert engine.health.state("playmate.to") == HostState.HEALTHY
         assert [(c.kwargs["host"], c.kwargs["to_state"]) for c in diag.host_health.call_args_list] == [
             ("playmate.to", "healthy")
         ]
         first, second = diag.resolve_result.call_args_list
         assert (first.args[:3], second.args[:3]) == (
-            ("vidara.to", False, "NoStreamError"),
+            (host_a, False, "NoStreamError"),
             ("playmate.to", True, None),
         )
         names = ("layer", "category", "used_fallback", "fallback_layer", "fallback_category")
