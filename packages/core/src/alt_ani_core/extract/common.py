@@ -5,6 +5,7 @@ from alt_ani_core.models import Stream as Stream
 from alt_ani_core.models import StreamProtocol as StreamProtocol
 from alt_ani_core.rules.failure import CATEGORY_NO_STREAM_URL as CATEGORY_NO_STREAM_URL
 from alt_ani_core.rules.failure import CATEGORY_PARSER_DRIFT as CATEGORY_PARSER_DRIFT
+from alt_ani_core.rules.stream_url import is_stream_url
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _PROGRESSIVE_EXTS = ("mkv", "mp4", "webm")
@@ -43,13 +44,9 @@ def normalize_stream_url(url: str, document_url: str) -> str | None:
             resolved = reference
         else:
             resolved = urljoin(_mark_empty_segments(document_url), _mark_empty_segments(reference)).replace("\0", "")
-        parts = urlsplit(resolved)
-        _ = parts.port  # raises ValueError for a malformed port
     except ValueError:
         return None
-    if parts.scheme not in ("http", "https") or not parts.hostname or re.search(r"[\s@]", parts.netloc):
-        return None
-    return resolved
+    return resolved if is_stream_url(resolved) else None
 
 
 def sniff_protocol(url: str) -> StreamProtocol:

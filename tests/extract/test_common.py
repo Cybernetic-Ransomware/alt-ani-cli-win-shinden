@@ -11,6 +11,7 @@ from alt_ani_core.extract.common import (
     sniff_protocol,
 )
 from alt_ani_core.models import StreamProtocol
+from alt_ani_core.rules.stream_url import is_stream_url
 
 _DOCUMENT = "https://b.example:8443/player/v2/index.html?sig=DOC_SECRET#DOC_FRAGMENT"
 _DOCUMENT_WITH_LOGIN = "https://user:DOC_PASSWORD@b.example/player/v2/index.html"
@@ -40,7 +41,7 @@ class TestNormalizeStreamUrl:
             ("//cdn.example:183/video.mp4", "https://cdn.example:183/video.mp4"),
             ("?file=video.mp4", "https://b.example:8443/player/v2/index.html?file=video.mp4"),
             ("../v.mp4?b=%2F2&a=1&flag#t=5", "https://b.example:8443/player/v.mp4?b=%2F2&a=1&flag#t=5"),
-            ("my video.mp4", "https://b.example:8443/player/v2/my video.mp4"),
+            ("my%20video.mp4", "https://b.example:8443/player/v2/my%20video.mp4"),
             ("media//v.mp4", "https://b.example:8443/player/v2/media//v.mp4"),
             ("../media///v.mp4", "https://b.example:8443/player/media///v.mp4"),
             ("media//../v.mp4?u=//x", "https://b.example:8443/player/v2/media/v.mp4?u=//x"),
@@ -117,6 +118,46 @@ class TestNormalizeStreamUrl:
     )
     def test_unusable_address_is_rejected(self, url, document):
         assert normalize_stream_url(url, document) is None
+
+    @pytest.mark.parametrize(
+        ("url", "document"),
+        [
+            pytest.param("my video.mp4", _DOCUMENT, id="relative-inner-space"),
+            pytest.param("https://cdn.example/episode 6.mp4", _DOCUMENT, id="absolute-inner-space"),
+            pytest.param("video.mp4", "https://b.example/my dir/index.html", id="inherited-space"),
+            pytest.param("https://cdn.example:0/video.mp4", _DOCUMENT, id="port-zero"),
+            pytest.param("https://cdn.example:/video.mp4", _DOCUMENT, id="port-empty"),
+            pytest.param("//cdn.example:0/video.mp4", _DOCUMENT, id="scheme-relative-port-zero"),
+            pytest.param("/video.mp4", "https://b.example:0/e/x", id="inherited-port-zero"),
+            pytest.param("/video.mp4", "https://b.example:/e/x", id="inherited-port-empty"),
+            pytest.param("/video.mp4", "https://b.example:PORT/e/x", id="inherited-port-text"),
+            pytest.param("https://bad|host.example/video.mp4", _DOCUMENT, id="host-character"),
+            pytest.param(r"https://cdn.example/a\video.mp4", _DOCUMENT, id="absolute-backslash"),
+            pytest.param(r"media\video.mp4", _DOCUMENT, id="relative-backslash"),
+            pytest.param("https://cdn.example/v\x9b.mp4", _DOCUMENT, id="c1-control"),
+            pytest.param("https://cdn.example/v\0.mp4", _DOCUMENT, id="nul"),
+        ],
+    )
+    def test_address_refused_by_the_shared_stream_rule_is_rejected(self, url, document):
+        assert normalize_stream_url(url, document) is None
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            ("https://cdn.example/a%20b%2Fc%3f.mp4", "https://cdn.example/a%20b%2Fc%3f.mp4"),
+            ("http://[2001:db8::1]:8080/v.mp4", "http://[2001:db8::1]:8080/v.mp4"),
+            ("//[2001:db8::1]/v.mp4", "https://[2001:db8::1]/v.mp4"),
+            (
+                "../a//b%20c/v.mp4?sig=A%2Fb%3D+x&x=1&x=2&flag&empty=#t=10",
+                "https://b.example:8443/player/a//b%20c/v.mp4?sig=A%2Fb%3D+x&x=1&x=2&flag&empty=#t=10",
+            ),
+        ],
+        ids=["encoded", "ipv6-port", "scheme-relative-ipv6", "signed-relative"],
+    )
+    def test_valid_address_passes_the_shared_stream_rule_unchanged(self, url, expected):
+        result = normalize_stream_url(url, _DOCUMENT)
+        assert result == expected
+        assert is_stream_url(result)
 
 
 @pytest.mark.unit

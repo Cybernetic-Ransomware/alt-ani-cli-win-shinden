@@ -32,6 +32,19 @@ def _http_origin(url: str) -> str | None:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+def _append_query(url: str, params: str) -> str:
+    """Joined as raw text: re-encoding could invalidate a signed address."""
+    address, hash_mark, fragment = url.partition("#")
+    _, question_mark, query = address.partition("?")
+    if not question_mark:
+        separator = "?"
+    elif not query or query.endswith("&"):
+        separator = ""
+    else:
+        separator = "&"
+    return f"{address}{separator}{params}{hash_mark}{fragment}"
+
+
 def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
     if not re.match(r"https?://[^/]+", embed_url):
         raise ExtractError(EXCEPTIONS["dood"]["bad_base_url"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)
@@ -72,6 +85,6 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
     m_token = _TOKEN_RE.search(html)
     token = m_token.group(1) if m_token else ""
     ts = str(int(time.time() * 1000))
-    video_url = f"{token_base}?token={token}&expiry={ts}" if token else token_base
+    video_url = _append_query(token_base, f"token={token}&expiry={ts}") if token else token_base
 
     return single_stream(video_url, {"Referer": f"{origin}/", "User-Agent": USER_AGENT}, StreamProtocol.PROGRESSIVE)

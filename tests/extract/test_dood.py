@@ -287,6 +287,56 @@ class TestDoodPassMd5Answer:
             stream = resolve(_EMBED, _REFERER, transport)
         assert stream.default.url == "https://cdn.example:8443/b%2Fc/v~?token=tok123abc&expiry=1000000"
 
+    @pytest.mark.parametrize("ending", ["?a=1", "?a=1#f", "#f", "?", "#", "?a=1&", "?token=old&expiry=1#"])
+    def test_query_and_fragment_are_untouched_without_a_page_token(self, ending):
+        url = f"https://cdn.example/v{ending}"
+        stream = resolve(_EMBED, _REFERER, FakeTransport().script(_PAGE_NO_TOKEN, f"{url}\r\n"))
+        assert stream.default.url == url
+
+    @pytest.mark.parametrize(
+        ("answer", "expected"),
+        [
+            ("v", "v?{P}"),
+            ("v?a=1", "v?a=1&{P}"),
+            ("v?a=1&b=2", "v?a=1&b=2&{P}"),
+            ("v?a=1&a=2", "v?a=1&a=2&{P}"),
+            ("v?", "v?{P}"),
+            ("v?a=1&", "v?a=1&{P}"),
+            ("v?flag&empty=", "v?flag&empty=&{P}"),
+            ("v#f", "v?{P}#f"),
+            ("v?a=1#f", "v?a=1&{P}#f"),
+            ("v?#f", "v?{P}#f"),
+            ("v#", "v?{P}#"),
+            ("v?a=1#", "v?a=1&{P}#"),
+            ("v#f?x=1&y=2", "v?{P}#f?x=1&y=2"),
+            ("v#f#g", "v?{P}#f#g"),
+            ("v?next=x?", "v?next=x?&{P}"),
+            ("v&", "v&?{P}"),
+            ("v%23a%3Fb", "v%23a%3Fb?{P}"),
+            ("v?a=%23%3f", "v?a=%23%3f&{P}"),
+            ("v?token=old&expiry=1", "v?token=old&expiry=1&{P}"),
+            ("v?a=1#f\r\n", "v?a=1&{P}#f"),
+        ],
+    )
+    def test_page_token_joins_the_query_before_the_fragment(self, answer, expected):
+        transport = FakeTransport().script(_PAGE_WITH_TOKEN, f"https://cdn.example/{answer}")
+        with patch("alt_ani_core.extract.dood.time.time", return_value=1000.0):
+            stream = resolve(_EMBED, _REFERER, transport)
+        assert stream.default.url == "https://cdn.example/" + expected.format(P="token=tok123abc&expiry=1000000")
+
+    def test_signed_address_keeps_every_character_and_the_stream_contract(self):
+        transport = FakeTransport().script(_PAGE_WITH_TOKEN, "HTTPS://cdn.example:8443/a//v?sig=A%2Fb%3D+x&x=1&x=2#t=10\r\n")
+        with patch("alt_ani_core.extract.dood.time.time", return_value=1000.0):
+            stream = resolve(_EMBED, _REFERER, transport)
+        (variant,) = stream.variants
+        assert variant.url == ("HTTPS://cdn.example:8443/a//v?sig=A%2Fb%3D+x&x=1&x=2&token=tok123abc&expiry=1000000#t=10")
+        assert variant.headers == {"Referer": "https://dood.la/", "User-Agent": USER_AGENT}
+        assert (variant.protocol, variant.container) == (StreamProtocol.PROGRESSIVE, "mp4")
+        assert [(request.method, request.url) for request in transport.requests] == [
+            ("GET", _EMBED),
+            ("GET", "https://dood.la/pass_md5/12/abc-DEF_9"),
+        ]
+
     def test_refusal_as_the_whole_answer_is_final(self):
         """Synthetic: the refusal has only been seen on the embed page of a live host."""
         transport = FakeTransport().script(_PAGE_WITH_TOKEN, f"{_EMBED_RESTRICTED}\n")

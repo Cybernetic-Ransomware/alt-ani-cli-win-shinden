@@ -620,10 +620,27 @@ def _mp4upload_page(url: str) -> str:
     return f'{{"file": "{base64.b64encode(url.encode()).decode()}"}}'
 
 
+def _mp4upload_player_src(url: str) -> str:
+    return f"player.src('{url}')"
+
+
+_MP4UPLOAD_EMBED = "https://www.mp4upload.com/embed-abc.html"
+_MP4UPLOAD_MALFORMED = [
+    pytest.param(_MP4UPLOAD_EMBED, [page(url)], CATEGORY_PARSER_DRIFT, id=f"mp4upload-{variant}-{case}")
+    for case, url in {
+        "space": "https://cdn.example/PATH_SECRET/episode 6.mp4?t=QUERY_SECRET#FRAGMENT_SECRET",
+        "port-zero": "https://cdn.example:0/PATH_SECRET/video.mp4",
+        "login": "https://USER_SECRET:pw@cdn.example/video.mp4",
+        "bad-port": "https://cdn.example:PORT_SECRET/video.mp4",
+    }.items()
+    for variant, page in (("player-src", _mp4upload_player_src), ("base64", _mp4upload_page))
+]
+
+
 @pytest.mark.unit
 class TestNativeStreamUrlContract:
     _DOOD = "https://dood.yt/e/abc"
-    _MP4UPLOAD = "https://www.mp4upload.com/embed-abc.html"
+    _MP4UPLOAD = _MP4UPLOAD_EMBED
     _REFUSED = [
         pytest.param(_DOOD, [_DOOD_PAGE, "<html>BODY_SECRET https://cdn.example/v</html>"], CATEGORY_NO_STREAM_URL, id="dood"),
         pytest.param(
@@ -632,15 +649,29 @@ class TestNativeStreamUrlContract:
             CATEGORY_PARSER_DRIFT,
             id="mp4upload",
         ),
+        *_MP4UPLOAD_MALFORMED,
     ]
 
     @pytest.mark.parametrize(
         ("embed_url", "replies", "url"),
         [
             (_DOOD, [_DOOD_PAGE, "https://cdn.example/v~\n"], "https://cdn.example/v~?token=tok123&expiry=1000000"),
+            (
+                _DOOD,
+                [_DOOD_PAGE, "https://cdn.example/v?a=1#t=5"],
+                "https://cdn.example/v?a=1&token=tok123&expiry=1000000#t=5",
+            ),
             (_MP4UPLOAD, [_mp4upload_page("https://cdn.example/media/v.mp4")], "https://cdn.example/media/v.mp4"),
+            (_MP4UPLOAD, [_mp4upload_page("https://cdn.example/media/v%206.mp4")], "https://cdn.example/media/v%206.mp4"),
+            (_MP4UPLOAD, [_mp4upload_player_src("https://cdn.example/v%206.mp4")], "https://cdn.example/v%206.mp4"),
         ],
-        ids=["dood", "mp4upload"],
+        ids=[
+            "dood",
+            "dood-query-fragment",
+            "mp4upload",
+            "mp4upload-base64-encoded-space",
+            "mp4upload-player-src-encoded-space",
+        ],
     )
     def test_usable_answer_needs_no_fallback(self, embed_url, replies, url):
         on_fallback = MagicMock()
