@@ -269,10 +269,23 @@ class TestResolveDispatch:
         assert stream.default.protocol is StreamProtocol.HLS
         assert stream.default.headers == {"Referer": embed, "User-Agent": USER_AGENT}
 
-    def test_streamcash_failure_falls_back_once_without_leaking_the_config(self, fake_session, load_fixture):
+    @pytest.mark.parametrize(
+        "override",
+        [
+            pytest.param({"typ": "video/mp4"}, id="media-type"),
+            pytest.param(
+                {
+                    "src": "https://USER_SECRET:PASS_SECRET@cdn.example/PATH_SECRET/index.m3u8"
+                    "?token=QUERY_SECRET#FRAGMENT_SECRET"
+                },
+                id="source-with-login",
+            ),
+        ],
+    )
+    def test_streamcash_failure_falls_back_once_without_leaking_the_config(self, fake_session, load_fixture, override):
         page = load_fixture("streamcash_embed.html")
         encoded = page.split("window.__PCr='")[1].split("'")[0]
-        broken = base64.b64encode(base64.b64decode(encoded).replace(b"application/x-mpegURL", b"video/mp4")).decode()
+        broken = base64.b64encode(json.dumps(json.loads(base64.b64decode(encoded)) | override).encode()).decode()
         session = fake_session(get=[page.replace(encoded, broken)])
         on_fallback = MagicMock()
         with (
@@ -293,6 +306,7 @@ class TestResolveDispatch:
         session.get.assert_called_once()
         jwplayer_resolve.assert_not_called()
         ytdlp_resolve.assert_called_once()
+        assert ytdlp_resolve.call_args.args[0] == "https://streamcash.to/embed/testvideoid"
         on_fallback.assert_called_once_with(
             "extractor_fallback", "streamcash.to", "ExtractError: streamcash: no HLS source in the player configuration"
         )
@@ -303,8 +317,8 @@ class TestResolveDispatch:
             fallback_layer="ytdlp",
             fallback_category="unsupported_host",
         )
-        for text in (str(exc_info.value), str(exc_info.value.__cause__)):
-            assert not any(secret in text for secret in ("testtoken0000", "cdn.example", broken))
+        for text in (str(exc_info.value), str(exc_info.value.__cause__), "".join(traceback.format_exception(exc_info.value))):
+            assert not any(secret in text for secret in ("testtoken0000", "cdn.example", "_SECRET", broken))
 
     def test_dood_yt_routes_to_dood_extractor(self):
         assert HOST_RULES["dood.yt"] == HostRule("custom", dood.resolve)
