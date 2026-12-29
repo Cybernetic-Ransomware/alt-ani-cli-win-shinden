@@ -2,6 +2,7 @@
 
 import base64
 import io
+import json
 import traceback
 from unittest.mock import MagicMock, patch
 
@@ -533,6 +534,83 @@ class TestUqloadRelativeSource:
         assert "EMBED_SECRET" not in exc_text + str(exc_info.value)
         shown = exc_text + "".join(traceback.format_exception(exc_info.value))
         assert [s for s in ("DOC_SECRET", "DOC_FRAGMENT", "MEDIA_TOKEN", "b.example") if s in shown] == []
+
+
+_API_EMBEDS = {
+    "vidara": "https://ykfrtza.com/e/abc",
+    "playmate": "https://playmate.to/embed/abc",
+    "lycoris": "https://lycoris.cafe/embed?id=1&episode=2",
+}
+_API_REFUSED = {
+    "vidara": {"streaming_url": "https://cdn.example:PORT_SECRET/PATH_SECRET.m3u8?t=QUERY_SECRET"},
+    "playmate": {"sx": "https://USER_SECRET:PASS_SECRET@cdn.example/hls/master.txt"},
+    "lycoris": {"episodeInfo": {"primarySource": {"FHD": "/PATH_SECRET/v.mp4?t=QUERY_SECRET"}}},
+}
+
+
+@pytest.mark.unit
+class TestApiStreamUrlContract:
+    @pytest.mark.parametrize(
+        ("api", "body", "url"),
+        [
+            ("vidara", {"streaming_url": "https://cdn.example/a.m3u8?t=1&t=2"}, "https://cdn.example/a.m3u8?t=1&t=2"),
+            ("playmate", {"sx": "https://cdn.example/hls/a/master.txt"}, "https://cdn.example/hls/a/master.txt"),
+            (
+                "lycoris",
+                {"episodeInfo": {"primarySource": {"FHD": "/media/v.mp4", "HD": "https://cdn.example/hd.mp4"}}},
+                "https://cdn.example/hd.mp4",
+            ),
+        ],
+        ids=["vidara", "playmate", "lycoris-mixed"],
+    )
+    def test_usable_answer_needs_no_fallback(self, api, body, url):
+        on_fallback = MagicMock()
+        transport = FakeTransport().script(json.dumps(body))
+        with patch("alt_ani_core.extract.ytdlp_resolver.resolve") as mock_ytdlp:
+            stream = resolve(_API_EMBEDS[api], _REFERER, transport=transport, on_fallback=on_fallback)
+        assert [v.url for v in stream.variants] == [url]
+        mock_ytdlp.assert_not_called()
+        on_fallback.assert_not_called()
+
+    @pytest.mark.parametrize("api", _API_REFUSED)
+    def test_refused_answer_falls_back_once_with_the_embed_url(self, api):
+        embed_url = _API_EMBEDS[api]
+        on_fallback = MagicMock()
+        transport = FakeTransport().script(json.dumps(_API_REFUSED[api]))
+        with patch("alt_ani_core.extract.ytdlp_resolver.resolve", return_value=_STREAM) as mock_ytdlp:
+            stream = resolve(embed_url, _REFERER, transport=transport, on_fallback=on_fallback)
+        assert stream is _STREAM
+        mock_ytdlp.assert_called_once_with(embed_url, _REFERER, None)
+        on_fallback.assert_called_once()
+        event, host, exc_text = on_fallback.call_args.args
+        assert (event, host) == ("extractor_fallback", embed_url.split("/")[2])
+        assert exc_text == f"ExtractError: {MESSAGES[api]['no_stream_url'].format(embed_url=host)}"
+
+    @pytest.mark.parametrize("api", _API_REFUSED)
+    def test_failed_fallback_keeps_both_causes_without_leaking(self, api):
+        on_fallback = MagicMock()
+        transport = FakeTransport().script(json.dumps(_API_REFUSED[api]))
+        with (
+            patch(
+                "alt_ani_core.extract.ytdlp_resolver.resolve",
+                side_effect=ExtractError("Unsupported URL", "unsupported_host"),
+            ) as mock_ytdlp,
+            pytest.raises(NoStreamError) as exc_info,
+        ):
+            resolve(_API_EMBEDS[api], _REFERER, transport=transport, on_fallback=on_fallback)
+
+        mock_ytdlp.assert_called_once()
+        on_fallback.assert_called_once()
+        assert len(transport.requests) == 1
+        assert exc_info.value.failure == ExtractionFailure(
+            layer="custom",
+            category=CATEGORY_NO_STREAM_URL,
+            used_fallback=True,
+            fallback_layer="ytdlp",
+            fallback_category="unsupported_host",
+        )
+        shown = repr(on_fallback.call_args) + repr(exc_info.value) + "".join(traceback.format_exception(exc_info.value))
+        assert "SECRET" not in shown and "cdn.example" not in shown
 
 
 @pytest.mark.unit
