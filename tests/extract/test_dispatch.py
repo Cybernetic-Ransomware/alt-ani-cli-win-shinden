@@ -488,6 +488,54 @@ class TestStreamtapeRelativeSource:
 
 
 @pytest.mark.unit
+class TestUqloadRelativeSource:
+    _FINAL = "https://b.example/player/v2/index.html?sig=DOC_SECRET#DOC_FRAGMENT"
+
+    @pytest.mark.parametrize("host", ["uqload.is", "www.uqload.is"])
+    def test_relative_source_after_redirect_resolves_without_fallback(self, host):
+        embed_url = f"https://{host}/e/abc"
+        transport = FakeTransport().script(FakeResponse('file: "../media/v.mp4?t=MEDIA_TOKEN"', final_url=self._FINAL))
+        on_fallback = MagicMock()
+        with patch("alt_ani_core.extract.ytdlp_resolver.resolve") as mock_ytdlp:
+            stream = resolve(embed_url, _REFERER, transport=transport, on_fallback=on_fallback)
+        assert stream.default.url == "https://b.example/player/media/v.mp4?t=MEDIA_TOKEN"
+        assert stream.default.headers["Referer"] == embed_url
+        assert [(request.method, request.url) for request in transport.requests] == [("POST", f"https://{host}/dl")]
+        mock_ytdlp.assert_not_called()
+        on_fallback.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("host", "source", "final_url"),
+        [
+            pytest.param("uqload.is", "https://cdn.example:MEDIA_TOKEN/v.mp4", _FINAL, id="bad-port"),
+            pytest.param(
+                "www.uqload.is", "/v.mp4?t=MEDIA_TOKEN", "https://user:DOC_SECRET@b.example/dl", id="www-inherited-login"
+            ),
+        ],
+    )
+    def test_rejected_source_falls_back_once_without_leaking(self, host, source, final_url):
+        embed_url = f"https://{host}/e/abc?in=EMBED_SECRET"
+        transport = FakeTransport().script(FakeResponse(f'file: "{source}"', final_url=final_url))
+        on_fallback = MagicMock()
+        with (
+            patch("alt_ani_core.extract.ytdlp_resolver.resolve", side_effect=Exception("nope")) as mock_ytdlp,
+            pytest.raises(NoStreamError) as exc_info,
+        ):
+            resolve(embed_url, _REFERER, transport=transport, on_fallback=on_fallback)
+
+        assert [(request.method, request.url) for request in transport.requests] == [("POST", f"https://{host}/dl")]
+        mock_ytdlp.assert_called_once_with(embed_url, _REFERER, None)
+        on_fallback.assert_called_once()
+        event, reported_host, exc_text = on_fallback.call_args.args
+        assert (event, reported_host) == ("extractor_fallback", host)
+        failure = exc_info.value.failure
+        assert (failure.layer, failure.category, failure.used_fallback) == ("custom", CATEGORY_PARSER_DRIFT, True)
+        assert "EMBED_SECRET" not in exc_text + str(exc_info.value)
+        shown = exc_text + "".join(traceback.format_exception(exc_info.value))
+        assert [s for s in ("DOC_SECRET", "DOC_FRAGMENT", "MEDIA_TOKEN", "b.example") if s in shown] == []
+
+
+@pytest.mark.unit
 class TestDoodEmbedRestriction:
     _URL = "https://dood.yt/e/testfilecode?token=SECRET"
     _BODY = "Video embed restricted for this domain"
