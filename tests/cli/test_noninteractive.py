@@ -979,7 +979,7 @@ class TestMainInvalidStreamUrl:
 
     @pytest.mark.parametrize("flags", [[], ["--no-detach"], ["--vlc"]], ids=["mpv", "mpv-attached", "vlc"])
     def test_exits_1_without_a_process_history_or_the_next_episode(
-        self, flags, site, run_main, console, cli_paths, capsys, diag_log
+        self, flags, site, transport, run_main, console, cli_paths, capsys, diag_log
     ):
         site.series([_EP1, _EP2])
         for ep in (_EP1, _EP2):
@@ -989,17 +989,16 @@ class TestMainInvalidStreamUrl:
             patch("alt_ani_core.services.episode_session.extract.resolve", return_value=stream) as extract,
             patch("alt_ani_cli.player.mpv._find", return_value="mpv"),
             patch("alt_ani_cli.player.vlc._find", return_value="vlc"),
-            patch("alt_ani_cli.player.runner.subprocess.run", return_value=MagicMock(returncode=0)) as process_run,
-            patch("alt_ani_cli.player.runner.subprocess.Popen") as popen,
+            patch("alt_ani_cli.player.runner.subprocess") as processes,
         ):
             result = run_main(["--url", SERIES_URL, "-e", "1-2", *flags])
 
         assert result.code == 1
         assert console.of("error") == [EXCEPTIONS_PL["player"]["invalid_stream_url"]]
         assert console.of("success") == []
-        process_run.assert_not_called()
-        popen.assert_not_called()
+        assert processes.mock_calls == []
         extract.assert_called_once()
+        assert _EP2.url not in transport.urls
         assert _watch_history(cli_paths) == []
         captured, log = capsys.readouterr(), diag_log()
         assert "Traceback" not in captured.err + log

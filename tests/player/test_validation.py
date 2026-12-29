@@ -21,6 +21,7 @@ _ACCEPTED = {
     "percent-encoding": "https://cdn.example/a%2Fb%20c%0A.mp4",
     "empty-segments": "https://cdn.example//a///b.mp4",
     "at-in-path-and-query": "https://cdn.example/@user/v.mp4?mail=a@b.example",
+    "host-forbidden-characters-elsewhere": "https://cdn.example/<a>^b|c?sig=<x>^y|z",
     "colon-in-path": "https://cdn.example/a:b/v:",
 }
 _REJECTED = {
@@ -49,6 +50,9 @@ _REJECTED = {
     "no-host": "https:///v.mp4",
     "port-without-host": "https://:443/v.mp4",
     "query-without-host": "https://?v=1",
+    "host-pipe": "https://cdn|invalid.example/v.mp4",
+    "host-angle-brackets": "https://<cdn.example>/v.mp4",
+    "host-caret": "https://cdn^invalid.example:8443/v.mp4",
     "ipv6-unclosed": "http://[2001:db8::1/v.mp4",
     "ipv6-unopened": "http://2001:db8::1]/v.mp4",
     "ipv6-without-brackets": "http://2001:db8::1/v.mp4",

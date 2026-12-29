@@ -480,6 +480,31 @@ class TestInvalidStreamUrlInTheLoop:
         browser_open.assert_not_called()
         assert [(e.series, e.last_ep) for e in engine.history.watch_entries()] == [(SERIES_REF, PAGE_EP.number)]
 
+    def test_another_quality_of_the_only_source_can_be_picked(self, make_engine, cli_paths, shinden):
+        shinden.episode(PAGE_EP, episode_html([PLAYER]))
+        shinden.player(PLAYER)
+        engine = make_engine(xhr_backend="api4")
+        good = "https://cdn.example.com/480.mp4"
+        with (
+            patch("alt_ani_cli.ui.progress.spinner", noop_spinner),
+            patch("alt_ani_cli.ui.progress.error") as mock_error,
+            patch("alt_ani_core.shinden.series.list_episodes", return_value=EpisodeListing(SERIES_REF, [PAGE_EP])),
+            patch("alt_ani_cli.ui.menus.select_episodes", side_effect=[[PAGE_EP], [PAGE_EP], _AskedAgain()]),
+            patch("alt_ani_cli.ui.menus.select_sources_exhausted_action", return_value=None),
+            patch("alt_ani_cli.ui.menus.select_quality", side_effect=["1080p", "480p"]) as mock_quality,
+            patch("alt_ani_cli.ui.menus.select_action", return_value="play"),
+            patch(_EXTRACT, return_value=make_stream("/1080.mp4", qualities={"1080p": "/1080.mp4", "480p": good})),
+            patch("alt_ani_cli.player.mpv._find", return_value="mpv"),
+            patch("alt_ani_cli.player.runner.subprocess.Popen") as mock_popen,
+        ):
+            run_interactive(CliOptions(url="https://shinden.pl/series/1-fate"), engine, cli_paths)
+
+        assert mock_quality.call_count == 2
+        mock_error.assert_called_once_with(EXCEPTIONS_PL["player"]["invalid_stream_url"])
+        mock_popen.assert_called_once()
+        assert mock_popen.call_args.args[0][1] == good
+        assert [e.last_ep for e in engine.history.watch_entries()] == [PAGE_EP.number]
+
 
 def _screen_of(prompt: str) -> str:
     return next(name for prefix, name in _PROMPTS if prompt.startswith(prefix))

@@ -363,6 +363,21 @@ class TestHandleRunActionInvalidStreamUrl:
         assert handle_run_action(state) is Screen.EPISODE_DISPATCH
         assert launched() == ["https://cdn.example.com/480.mp4"]
 
+    @pytest.mark.parametrize(
+        ("qualities", "option", "kept"),
+        [
+            ({"1080p": "/1080.mp4", "480p": "/480.mp4"}, None, None),
+            ({"1080p": "/1080.mp4", "480p": "/480.mp4"}, "1080p", "1080p"),
+            ({"1080p": "/1080.mp4"}, None, "1080p"),
+        ],
+        ids=["menu-choice", "quality-option", "no-other-quality"],
+    )
+    def test_refusal_forgets_only_a_menu_choice_with_alternatives(self, launched, qualities, option, kept):
+        state = self._state(make_stream("/1080.mp4", qualities=qualities), quality=option)
+        state.quality = "1080p"
+        assert handle_run_action(state) is Screen.PLAYER_PICK
+        assert state.quality == kept
+
     def test_missing_player_program_is_not_a_source_failure(self):
         state = self._state(STREAM)
         with (

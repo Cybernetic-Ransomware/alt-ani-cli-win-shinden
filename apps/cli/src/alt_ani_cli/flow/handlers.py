@@ -717,6 +717,8 @@ def handle_run_action(state: FlowState) -> ScreenResult:
             result = player_runner.play(variant, kind=args.player_kind, title=title, no_detach=args.no_detach)
         except InvalidStreamUrlError as exc:
             progress.error(error_text(exc))
+            if len(resolved.stream.labels) > 1:
+                state.quality = args.quality  # a cached menu choice would refuse the same variant again
             state.resolved = None
             return _fail_chosen_player(state, ep)
         playback.report_playback(result, args, title)
