@@ -12,7 +12,9 @@ from alt_ani_core.config import USER_AGENT, ExtractOptions
 from alt_ani_core.errors import OperationCancelled, StaleSessionError
 from alt_ani_core.extract.common import ExtractError
 from alt_ani_core.extract.ytdlp_resolver import _classify_ytdlp_error, resolve
+from alt_ani_core.messages import MESSAGES
 from alt_ani_core.models import StreamProtocol
+from alt_ani_core.rules.stream_url import is_stream_url
 
 _EMBED = "https://example.com/embed/abc"
 _REFERER = "https://shinden.pl/"
@@ -321,6 +323,179 @@ class TestHtmlResults:
         with _patch_ydl(info):
             stream = resolve(_EMBED, _REFERER)
         assert stream.default.protocol is protocol
+
+
+_BAD = "https://cdn.example:0/bad.mp4"
+_INVALID = {
+    "none": None,
+    "empty": "",
+    "blank": "  ",
+    "inner-space": "https://cdn.example/a b.mp4",
+    "outer-space": " https://cdn.example/v.mp4",
+    "relative": "/v.mp4",
+    "scheme-relative": "//cdn.example/video.mp4",
+    "no-host": "https:///v.mp4",
+    "ftp": "ftp://cdn.example/v.mp4",
+    "rtmp": "rtmp://cdn.example/v",
+    "login": "https://user:pass@cdn.example/v.mp4",
+    "port-zero": _BAD,
+    "empty-port": "https://cdn.example:/v.mp4",
+    "text-port": "https://cdn.example:abc/v.mp4",
+    "port-too-high": "https://cdn.example:65536/v.mp4",
+    "broken-ipv6": "http://[2001:db8::1/v.mp4",
+    "host-character": "https://cdn|n.example/v.mp4",
+    "control-character": "https://cdn.example/v\x00.mp4",
+    "backslash": "https://cdn.example\\v.mp4",
+    "bool": True,
+    "number": 7,
+    "bytes": b"https://cdn.example/v.mp4",
+    "list": ["https://cdn.example/v.mp4"],
+    "dict": {"url": "https://cdn.example/v.mp4"},
+}
+_INVALID_SAMPLE = pytest.mark.parametrize(
+    "bad", [_BAD, "/v.mp4", ["https://cdn.example/v.mp4"]], ids=["port", "relative", "list"]
+)
+
+
+def _mp4(url: object, height: int | None = None, **fields) -> dict:
+    return {"url": url, "protocol": "https", "ext": "mp4", "height": height, **fields}
+
+
+def _url(name: object) -> str:
+    return f"https://cdn.example/{name}.mp4"
+
+
+def _resolve_info(info: dict):
+    with _patch_ydl(info):
+        stream = resolve(_EMBED, _REFERER)
+    assert all(is_stream_url(v.url) for v in stream.variants)
+    return stream
+
+
+@pytest.mark.unit
+class TestInvalidAddresses:
+    @pytest.mark.parametrize("bad", _INVALID.values(), ids=_INVALID)
+    def test_invalid_best_quality_gives_way_to_a_valid_one(self, bad):
+        stream = _resolve_info({"formats": [_mp4(_url(720), 720), _mp4(bad, 1080)]})
+        assert [(v.label, v.url) for v in stream.variants] == [("720p", _url(720))]
+        assert stream.default_index == 0
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://cdn.example/v.mp4",
+            "http://192.0.2.10:8080/v.mp4",
+            "https://[2001:db8::1]:8443/v.mp4",
+            "https://cdn.example/a%20b%2Fc%2fd.mp4",
+            "https://cdn.example/stream/abc",
+            "https://cdn.example//a///v.mp4?b=2&a=1&b=1&sig=x%2Fy%3D&empty=#t=10",
+        ],
+        ids=["http", "ipv4", "ipv6", "percent-encoding", "no-extension", "signed-query-and-fragment"],
+    )
+    def test_valid_address_is_returned_unchanged(self, url):
+        assert _resolve_info({"formats": [_mp4(url, 720)]}).default.url == url
+        assert _resolve_info(_mp4(url)).default.url == url
+
+    @pytest.mark.parametrize(
+        ("info", "expected", "default"),
+        [
+            ({"formats": [_mp4(_BAD, 720), _mp4(_url(1080), 1080)]}, {"1080p": _url(1080)}, "1080p"),
+            ({"formats": [_mp4(_url("ok"), 720), _mp4(_BAD, 720)]}, {"720p": _url("ok")}, "720p"),
+            ({"formats": [_mp4(_BAD, 720), _mp4(_url("ok"), 720)]}, {"720p": _url("ok")}, "720p"),
+            ({"formats": [_mp4(_url("a"), 720), _mp4(_url("b"), 720)]}, {"720p": _url("b")}, "720p"),
+            ({**_mp4(_url("top")), "formats": [_mp4(_BAD, 720), _mp4(_BAD)]}, {"": _url("top")}, ""),
+            (
+                {**_mp4(_BAD), "formats": [_mp4(_url(480), 480), _mp4(_url(720), 720)]},
+                {"480p": _url(480), "720p": _url(720)},
+                "720p",
+            ),
+            ({**_mp4(_BAD), "formats": [_mp4(_url("ok")), _mp4(_BAD)]}, {"": _url("ok")}, ""),
+            ({**_mp4(_BAD, 1080), "formats": [_mp4(_url("ok")), _mp4(_BAD, 1080)]}, {"": _url("ok")}, ""),
+        ],
+        ids=[
+            "invalid-alternative",
+            "invalid-after-valid-of-the-same-quality",
+            "invalid-before-valid-of-the-same-quality",
+            "last-of-two-valid-of-the-same-quality",
+            "valid-top-level-only",
+            "invalid-top-level",
+            "invalid-top-level-and-no-heights",
+            "valid-without-height",
+        ],
+    )
+    def test_ranking_sees_only_valid_addresses(self, info, expected, default):
+        stream = _resolve_info(info)
+        assert _labelled(stream) == expected
+        assert stream.default.label == default
+
+    def test_selection_after_invalid_qualities_are_dropped(self):
+        formats = [_mp4(_BAD, 1080), _mp4(_url(720), 720), _mp4(_BAD, 360), _mp4(_url(480), 480), _mp4(_BAD, 720)]
+        stream = _resolve_info({**formats[0], "formats": formats})
+        assert (stream.labels, stream.default_index) == (("720p", "480p"), 0)
+        picked = {quality: stream.select(quality).url for quality in ("best", "worst", "480p", "1080p")}
+        assert picked == {"best": _url(720), "worst": _url(480), "480p": _url(480), "1080p": _url(720)}
+
+    @_INVALID_SAMPLE
+    @pytest.mark.parametrize("field", ["url", "manifest_url"])
+    def test_only_invalid_addresses_are_no_stream(self, bad, field):
+        entry = {field: bad, "protocol": "https", "ext": "mp4"}
+        with _patch_ydl({**entry, "formats": [{**entry, "height": 720}, entry]}), pytest.raises(ExtractError) as exc_info:
+            resolve(_EMBED, _REFERER)
+        assert exc_info.value.category == "no_stream_url"
+        assert str(exc_info.value) == MESSAGES["ytdlp"]["no_url"].format(embed_url=repr(_EMBED))
+
+    @_INVALID_SAMPLE
+    def test_invalid_address_marked_as_html_is_dropped_like_any_other(self, bad):
+        page = _mp4(bad, 1080, ext="html")
+        assert _labelled(_resolve_info({**page, "formats": [_mp4(_url(720), 720), page]})) == {"720p": _url(720)}
+
+
+_MASTER = "https://cdn.example/master.m3u8"
+_PLAYLIST = "https://cdn.example/720.m3u8"
+
+
+@pytest.mark.unit
+class TestManifestUrl:
+    @pytest.mark.parametrize("missing", [{}, {"url": None}, {"url": ""}], ids=["absent", "none", "empty"])
+    def test_stands_in_for_a_missing_url(self, missing):
+        fmt = {**missing, "manifest_url": _MASTER, "protocol": "m3u8_native", "height": 720}
+        assert _labelled(_resolve_info({"formats": [fmt]})) == {"720p": _MASTER}
+
+    @pytest.mark.parametrize("bad", [_BAD, "  ", False, []], ids=["port", "blank", "bool", "empty-list"])
+    def test_never_replaces_an_invalid_url(self, bad):
+        fmt = {"url": bad, "manifest_url": _MASTER, "protocol": "m3u8_native", "height": 1080}
+        good = {"url": _PLAYLIST, "manifest_url": _MASTER, "protocol": "m3u8_native", "height": 720}
+        assert _labelled(_resolve_info({**fmt, "formats": [good, fmt]})) == {"720p": _PLAYLIST}
+
+    @_INVALID_SAMPLE
+    def test_unused_invalid_one_does_not_disqualify_the_url(self, bad):
+        fmt = {"url": _PLAYLIST, "manifest_url": bad, "protocol": "m3u8_native", "height": 720}
+        assert _labelled(_resolve_info({"formats": [fmt]})) == {"720p": _PLAYLIST}
+
+
+@pytest.mark.unit
+class TestHeadersNextToAnInvalidAddress:
+    @pytest.mark.parametrize("size", [{}, {"height": 480}], ids=["without-height", "with-height"])
+    @pytest.mark.parametrize(
+        ("own", "expected"),
+        [({"http_headers": {"X-Marker": "movie"}}, {"X-Marker": "movie"}), ({}, {})],
+        ids=["own-headers", "no-headers"],
+    )
+    @pytest.mark.parametrize(
+        "address",
+        [{"url": _BAD}, {"url": ["x"]}, {"manifest_url": _BAD}, {"url": _BAD, "manifest_url": _MASTER}],
+        ids=["url", "url-type", "manifest", "url-with-valid-manifest"],
+    )
+    def test_never_reach_another_url(self, address, own, expected, size):
+        rejected = {**address, "protocol": "https", "http_headers": {"X-Marker": "rejected", "X-Page-Only": "1"}}
+        stream = _resolve_info({**rejected, "formats": [{**_VIDEO, **size, **own}, {**rejected, "height": 1080}]})
+        assert [v.url for v in stream.variants] == [_VIDEO["url"]]
+        assert stream.default.headers == {"Referer": _REFERER, "User-Agent": USER_AGENT, **expected}
+
+    @pytest.mark.parametrize("address", [{}, {"url": None}, {"url": "", "manifest_url": None}, {"url": _url("top")}])
+    def test_top_level_without_a_rejected_address_still_shares_them(self, address):
+        info = {**address, "http_headers": {"X-Marker": "top"}, "formats": [{**_VIDEO, "height": 480}]}
+        assert _resolve_info(info).default.headers["X-Marker"] == "top"
 
 
 _NO_FORMATS = "No video formats found!"
