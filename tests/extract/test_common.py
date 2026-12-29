@@ -131,11 +131,31 @@ class TestSniffProtocol:
             ("https://cdn.example/v/manifest.mpd?t=1", StreamProtocol.DASH),
             ("https://cdn.example/v/video.mp4", StreamProtocol.PROGRESSIVE),
             ("https://cdn.example/get_video?id=abc", StreamProtocol.PROGRESSIVE),
+            ("https://cdn.example/hls/v2/master", StreamProtocol.HLS),
+            ("https://cdn.example/hls/v2/movie.avi", StreamProtocol.HLS),
             ("https://cdn.example/raw/token", StreamProtocol.PROGRESSIVE),
         ],
     )
     def test_decided_by_the_path(self, url, protocol):
         assert sniff_protocol(url) is protocol
+
+    @pytest.mark.parametrize(
+        ("path", "protocol", "container"),
+        [
+            ("/hls/v2/master.m3u8", StreamProtocol.HLS, None),
+            ("/hls/v2/manifest.mpd", StreamProtocol.DASH, None),
+            ("/m3u8/manifest.MPD", StreamProtocol.DASH, None),
+            ("/hls/v2/video.mp4", StreamProtocol.PROGRESSIVE, "mp4"),
+            ("/hls/v2/movie.MKV", StreamProtocol.PROGRESSIVE, "mkv"),
+            ("/m3u8/movie.webm", StreamProtocol.PROGRESSIVE, "webm"),
+            ("/v/master.m3u8.mp4", StreamProtocol.PROGRESSIVE, "mp4"),
+            ("/v/video.mp4/master.m3u8", StreamProtocol.HLS, None),
+        ],
+    )
+    def test_known_extension_outranks_hls_path_hints(self, path, protocol, container):
+        url = f"https://cdn.example{path}"
+        assert sniff_protocol(url) is protocol
+        assert container_of(url, sniff_protocol(url)) == container
 
     @pytest.mark.parametrize(
         "url",
@@ -148,6 +168,19 @@ class TestSniffProtocol:
     )
     def test_query_and_fragment_are_never_consulted(self, url):
         assert sniff_protocol(url) is StreamProtocol.PROGRESSIVE
+
+    @pytest.mark.parametrize(
+        ("url", "protocol"),
+        [
+            ("https://cdn.example/media/movie.mp4?source=master.m3u8", StreamProtocol.PROGRESSIVE),
+            ("https://cdn.example/video.mp4#master.m3u8", StreamProtocol.PROGRESSIVE),
+            ("https://cdn.example/video/manifest.mpd?playlist=m3u8", StreamProtocol.DASH),
+            ("https://cdn.example/hls/v2/master?file=video.mp4", StreamProtocol.HLS),
+            ("https://m3u8.example/get_video", StreamProtocol.PROGRESSIVE),
+        ],
+    )
+    def test_only_the_path_decides_between_conflicting_hints(self, url, protocol):
+        assert sniff_protocol(url) is protocol
 
 
 @pytest.mark.unit

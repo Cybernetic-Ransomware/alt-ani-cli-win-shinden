@@ -163,6 +163,20 @@ class TestResolveAgainstFinalDocument:
                 _HLS,
                 id="hls-known-only-from-the-final-path",
             ),
+            pytest.param(
+                "https://b.example/hls/v2/index.html",
+                "video.mp4",
+                "https://b.example/hls/v2/video.mp4",
+                _PROGRESSIVE,
+                id="mp4-in-an-hls-directory",
+            ),
+            pytest.param(
+                "https://b.example/hls/v2/index.html",
+                "manifest.mpd",
+                "https://b.example/hls/v2/manifest.mpd",
+                _DASH,
+                id="dash-in-an-hls-directory",
+            ),
         ],
     )
     def test_source(self, final_url, source, expected, kind):
