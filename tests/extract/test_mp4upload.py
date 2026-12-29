@@ -109,6 +109,10 @@ def _base64_page(url: str | bytes) -> str:
     return f'{{"file": "{base64.b64encode(raw).decode()}"}}'
 
 
+def _player_src_page(url: str) -> str:
+    return f"player.src('{url}')"
+
+
 @pytest.mark.unit
 class TestResolveRelativeSource:
     @pytest.mark.parametrize(
@@ -259,3 +263,32 @@ class TestBase64StreamUrl:
         body = _base64_page("https://cdn.example/other/video.mp4") + "player.src('https://cdn.example/v/video.mp4')"
         stream = resolve(_EMBED, _REFERER, FakeTransport().script(body))
         assert stream.default.url == "https://cdn.example/v/video.mp4"
+
+
+@pytest.mark.unit
+class TestPageVariantsAgree:
+    @pytest.mark.parametrize("page", [_player_src_page, _base64_page], ids=["player-src", "base64"])
+    def test_encoded_space_is_kept_in_both_page_variants(self, page):
+        url = "https://cdn.example/media/episode%206.mp4?sig=a%2Fb"
+        stream = resolve(_EMBED, _REFERER, FakeTransport().script(page(url)))
+        assert stream.default.url == url
+
+    @pytest.mark.parametrize("page", [_player_src_page, _base64_page], ids=["player-src", "base64"])
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://cdn.example/PATH_SECRET/episode 6.mp4?t=QUERY_SECRET#FRAGMENT_SECRET",
+            "https://cdn.example:0/PATH_SECRET/video.mp4",
+            "https://cdn.example:/PATH_SECRET/video.mp4",
+            "https://HOST_SECRET|host.example/video.mp4",
+        ],
+        ids=["space", "port-zero", "port-empty", "host-character"],
+    )
+    def test_malformed_address_is_refused_in_both_page_variants(self, page, url):
+        with pytest.raises(ExtractError) as exc_info:
+            resolve(_EMBED, _REFERER, FakeTransport().script(page(url)))
+        exc = exc_info.value
+        assert exc.category == CATEGORY_PARSER_DRIFT
+        assert exc.__cause__ is None and exc.__context__ is None
+        shown = repr(exc) + "".join(traceback.format_exception(exc))
+        assert [s for s in ("SECRET", "cdn.example", "host.example") if s in shown] == []
