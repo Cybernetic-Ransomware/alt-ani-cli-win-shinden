@@ -10,6 +10,7 @@ from alt_ani_core.extract.common import (
     sniff_protocol,
 )
 from alt_ani_core.messages import MESSAGES as EXCEPTIONS
+from alt_ani_core.rules.stream_url import is_stream_url
 from alt_ani_core.transport.api import EXTRACTOR_PROFILE, Transport
 
 _EMBED_RE = re.compile(r"^(https?://[^/]+)/embed/([A-Za-z0-9_-]+)")
@@ -36,7 +37,7 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
         data = resp.json()
 
     url = data.get("sx") if isinstance(data, dict) else None
-    if not url:
+    if not is_stream_url(url):
         raise ExtractError(EXCEPTIONS["playmate"]["no_stream_url"].format(embed_url=repr(embed_url)), CATEGORY_NO_STREAM_URL)
 
     return single_stream(url, {"Referer": embed_url, "Origin": base, "User-Agent": USER_AGENT}, sniff_protocol(url))

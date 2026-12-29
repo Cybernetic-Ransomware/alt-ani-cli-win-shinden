@@ -1,8 +1,12 @@
 """Tests for extract/playmate.py — stream URL resolver."""
 
+import traceback
+
 import pytest
 
+from alt_ani_core.extract.common import ExtractError
 from alt_ani_core.extract.playmate import resolve
+from alt_ani_core.messages import MESSAGES
 from alt_ani_core.models import StreamProtocol
 from alt_ani_core.transport.api import EXTRACTOR_PROFILE
 
@@ -102,3 +106,31 @@ class TestResolvePlaymateFixture:
         assert headers["Origin"] == "https://playmate.example"
         assert headers["Referer"] == self._EMBED
         assert headers["Sec-Fetch-Site"] == "same-origin"
+
+
+@pytest.mark.unit
+class TestPlaymateStreamUrlContract:
+    @pytest.mark.parametrize(
+        "value",
+        [
+            ["https://cdn.example/v.mp4"],
+            "//cdn.example/PATH_SECRET/video.mp4",
+            "https://[2001:db8::1/v?f=QUERY_SECRET.m3u8",
+        ],
+    )
+    def test_unusable_value_is_reported_without_repeating_it(self, fake_session, value):
+        session = fake_session(post=[{"sx": value}])
+        with pytest.raises(ExtractError) as exc_info:
+            resolve(_EMBED, _REFERER, session.transport)
+
+        exc = exc_info.value
+        assert type(exc) is ExtractError and exc.category == "no_stream_url"
+        assert str(exc) == MESSAGES["playmate"]["no_stream_url"].format(embed_url=repr(_EMBED))
+        assert exc.__cause__ is None and exc.__context__ is None
+        assert "SECRET" not in repr(exc) + "".join(traceback.format_exception(exc))
+        session.post.assert_called_once()
+
+    def test_valid_address_is_returned_unchanged(self, fake_session):
+        url = "http://[2001:db8::1]:8080/manifest.mpd?t=1&t=2"
+        stream = resolve(_EMBED, _REFERER, fake_session(post=[{"sx": url}]).transport)
+        assert (stream.default.url, stream.default.protocol) == (url, StreamProtocol.DASH)

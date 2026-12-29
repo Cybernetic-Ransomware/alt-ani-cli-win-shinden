@@ -1,9 +1,14 @@
 """Tests for extract/lycoris.py - stream URL resolver."""
 
+import traceback
+
 import pytest
 
+from alt_ani_core.extract.common import ExtractError
 from alt_ani_core.extract.lycoris import resolve
+from alt_ani_core.messages import MESSAGES
 from alt_ani_core.models import StreamProtocol
+from alt_ani_core.testing import FakeResponse, FakeTransport
 from alt_ani_core.transport.api import EXTRACTOR_PROFILE
 
 _EMBED = "https://www.lycoris.cafe/embed?id=180136&episode=1"
@@ -148,3 +153,53 @@ class TestResolveLycorisFixture:
         assert call.args == ("https://lycoris.example/api/embed",)
         assert call.kwargs["params"] == {"id": "4242", "episode": "1"}
         assert call.kwargs["headers"]["Referer"] == self._EMBED
+
+
+_FHD, _HD, _SD, _MKV = (_API_RESPONSE["episodeInfo"]["primarySource"][key] for key in ("FHD", "HD", "SD", "SourceMKV"))
+
+
+@pytest.mark.unit
+class TestLycorisStreamUrlContract:
+    @pytest.mark.parametrize(
+        ("source", "expected"),
+        [
+            ({"FHD": "/PATH/v.mp4", "HD": _HD, "SD": _SD}, {"720p": _HD, "480p": _SD}),
+            ({"FHD": _FHD, "HD": "https://cdn.example:bad/v.mp4", "SD": _SD}, {"1080p": _FHD, "480p": _SD}),
+            ({"FHD": "//cdn.example/v.mp4", "HD": ["x"], "SD": f" {_SD}", "SourceMKV": _MKV}, {"source-mkv": _MKV}),
+            ({"HD": _HD, "SourceMKV": "https://user:pass@cdn.example/v.mkv"}, {"720p": _HD}),
+        ],
+        ids=["bad-fhd", "bad-hd", "only-mkv-valid", "bad-mkv"],
+    )
+    def test_only_valid_variants_remain_and_the_best_of_them_is_the_default(self, fake_session, source, expected):
+        session = fake_session(get=[{"episodeInfo": {"primarySource": source}}])
+        stream = resolve(_EMBED, _REFERER, session.transport)
+
+        assert [(v.label, v.url) for v in stream.variants] == list(expected.items())
+        assert stream.default.label == next(iter(expected))
+        session.get.assert_called_once()
+
+    def test_a_dropped_quality_selects_the_default(self, fake_session):
+        source = {"FHD": "/media/v.mp4", "HD": _HD, "SD": _SD}
+        stream = resolve(_EMBED, _REFERER, fake_session(get=[{"episodeInfo": {"primarySource": source}}]).transport)
+        assert stream.select("1080p").label == "720p"
+
+    def test_valid_address_is_returned_unchanged(self, fake_session):
+        url = "HTTPS://CDN.example:8443//A/@u/v?b=2&a=1&b=1&sig=x%2Fy%3D&e="
+        stream = resolve(_EMBED, _REFERER, fake_session(get=[{"episodeInfo": {"primarySource": {"SD": url}}}]).transport)
+        assert stream.default.url == url
+
+    def test_no_valid_variant_is_reported_without_repeating_the_values(self):
+        source = """{"FHD": "/PATH_SECRET/v.mp4?t=QUERY_SECRET", "HD": "https://cdn.example:PORT_SECRET/v.mp4",
+            "SD": "https://USER_SECRET@cdn.example/v.mp4", "SourceMKV": {"url": "PATH_SECRET"},
+            "preview": "https://cdn.example/preview.mp4"}"""
+        reply = FakeResponse(f'{{"episodeInfo": {{"primarySource": {source}}}}}', final_url="https://b.example/api/end")
+        transport = FakeTransport().script(reply)
+        with pytest.raises(ExtractError) as exc_info:
+            resolve(_EMBED, _REFERER, transport)
+
+        exc = exc_info.value
+        assert type(exc) is ExtractError and exc.category == "no_stream_url"
+        assert str(exc) == MESSAGES["lycoris"]["no_stream_url"].format(embed_url=repr(_EMBED))
+        assert exc.__cause__ is None and exc.__context__ is None
+        assert "SECRET" not in repr(exc) + "".join(traceback.format_exception(exc))
+        assert len(transport.requests) == 1

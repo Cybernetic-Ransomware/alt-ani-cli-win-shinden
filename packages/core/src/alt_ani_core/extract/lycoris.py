@@ -11,6 +11,7 @@ from alt_ani_core.extract.common import (
 )
 from alt_ani_core.messages import MESSAGES as EXCEPTIONS
 from alt_ani_core.models import StreamVariant
+from alt_ani_core.rules.stream_url import is_stream_url
 from alt_ani_core.transport.api import EXTRACTOR_PROFILE, Transport
 
 _QUALITY_KEYS = {
@@ -52,12 +53,10 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
     if not isinstance(primary, dict):
         raise ExtractError(EXCEPTIONS["lycoris"]["no_primary_source"].format(embed_url=repr(embed_url)), CATEGORY_NO_STREAM_URL)
 
-    qualities = {
-        label: url for key, label in _QUALITY_KEYS.items() if isinstance((url := primary.get(key)), str) and url.strip()
-    }
+    qualities = {label: url for key, label in _QUALITY_KEYS.items() if is_stream_url(url := primary.get(key))}
 
     source_mkv = primary.get("SourceMKV")
-    if isinstance(source_mkv, str) and source_mkv.strip():
+    if is_stream_url(source_mkv):
         qualities.setdefault("source-mkv", source_mkv)
 
     if not qualities:

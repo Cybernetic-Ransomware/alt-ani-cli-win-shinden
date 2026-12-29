@@ -20,6 +20,7 @@ from alt_ani_core.events import (
     PhaseStarted,
     SourceAttemptFailed,
 )
+from alt_ani_core.extract.common import ExtractError
 from alt_ani_core.models import EmbedURL, ExtractionFailure, FallbackPolicy, PlayerEntry, ResolvedStream
 from alt_ani_core.rules.health import HostState, Signal
 from alt_ani_core.testing import FakeResponse, make_stream
@@ -662,6 +663,37 @@ class TestEmbedCache:
 
         embed_seam.assert_called_once()
         extract_seam.assert_called_once()
+
+
+@pytest.mark.unit
+class TestRefusedApiStreamUrl:
+    def test_walk_moves_on_and_only_the_working_host_is_healthy(self, opened, transport, embed_seam, diag, sink, monkeypatch):
+        embed_a = EmbedURL(url="https://vidara.to/e/a1", referer="https://shinden.pl/")
+        embed_b = EmbedURL(url="https://playmate.to/embed/b1", referer="https://shinden.pl/")
+        engine, session = opened()
+        embed_seam.side_effect = _embeds({"a1": embed_a, "b1": embed_b})
+        transport.route("https://vidara.to/", '{"streaming_url": "https://cdn.example:PORT_SECRET/v.m3u8?t=QUERY_SECRET"}')
+        transport.route("https://playmate.to/", '{"sx": "https://cdn.example/hls/b/master.txt"}')
+        ytdlp = MagicMock(side_effect=ExtractError("Unsupported URL", "unsupported_host"))
+        monkeypatch.setattr(extract.ytdlp_resolver, "resolve", ytdlp)
+
+        resolved = session.resolve(_PLAYER_A, candidates=[_PLAYER_A, _PLAYER_B], policy=WALK)
+
+        assert (resolved.source, resolved.stream.default.url) == (_PLAYER_B, "https://cdn.example/hls/b/master.txt")
+        assert [c.args[0] for c in ytdlp.call_args_list] == [embed_a.url]
+        assert engine.health.state("vidara.to") == HostState.UNKNOWN
+        assert engine.health.state("playmate.to") == HostState.HEALTHY
+        assert [(c.kwargs["host"], c.kwargs["to_state"]) for c in diag.host_health.call_args_list] == [
+            ("playmate.to", "healthy")
+        ]
+        first, second = diag.resolve_result.call_args_list
+        assert (first.args[:3], second.args[:3]) == (
+            ("vidara.to", False, "NoStreamError"),
+            ("playmate.to", True, None),
+        )
+        names = ("layer", "category", "used_fallback", "fallback_layer", "fallback_category")
+        assert [first.kwargs[name] for name in names] == ["custom", "no_stream_url", True, "ytdlp", "unsupported_host"]
+        assert "SECRET" not in repr(diag.resolve_result.call_args_list) + repr(sink.events)
 
 
 @pytest.mark.unit

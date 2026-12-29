@@ -1,9 +1,14 @@
 """Tests for extract/vidara.py — stream URL resolver."""
 
+import traceback
+
 import pytest
 
+from alt_ani_core.extract.common import ExtractError
 from alt_ani_core.extract.vidara import resolve
+from alt_ani_core.messages import MESSAGES
 from alt_ani_core.models import StreamProtocol
+from alt_ani_core.testing import FakeResponse, FakeTransport
 from alt_ani_core.transport.api import EXTRACTOR_PROFILE
 
 _EMBED = "https://vidara.to/e/gGnwW3ekLDWQX"
@@ -114,3 +119,37 @@ class TestResolveVidaraFixture:
         assert call.kwargs["json"] == {"filecode": "testfilecode", "device": "web"}
         assert call.kwargs["headers"]["Origin"] == f"https://{host}"
         assert call.kwargs["headers"]["Referer"] == embed
+
+
+@pytest.mark.unit
+class TestVidaraStreamUrlContract:
+    @pytest.mark.parametrize(
+        "value",
+        [
+            {"url": "https://cdn.example/v.mp4"},
+            "/PATH_SECRET/video.mp4?t=QUERY_SECRET",
+            "https://cdn.example:PORT_SECRET/v.mp4",
+        ],
+    )
+    def test_unusable_value_is_reported_without_repeating_it(self, fake_session, value):
+        session = fake_session(post=[{"streaming_url": value}])
+        with pytest.raises(ExtractError) as exc_info:
+            resolve(_EMBED, _REFERER, session.transport)
+
+        exc = exc_info.value
+        assert type(exc) is ExtractError and exc.category == "no_stream_url"
+        assert str(exc) == MESSAGES["vidara"]["no_stream_url"].format(embed_url=repr(_EMBED))
+        assert exc.__cause__ is None and exc.__context__ is None
+        assert "SECRET" not in repr(exc) + "".join(traceback.format_exception(exc))
+        session.post.assert_called_once()
+
+    def test_valid_address_is_returned_unchanged(self, fake_session):
+        url = "HTTPS://CDN.example:8443//A/@u/master.m3u8?b=2&a=1&b=1&sig=x%2Fy%3D&e="
+        stream = resolve(_EMBED, _REFERER, fake_session(post=[{"streaming_url": url}]).transport)
+        assert (stream.default.url, stream.default.protocol) == (url, StreamProtocol.HLS)
+
+    def test_relative_address_is_not_resolved_against_a_redirect_target(self):
+        reply = FakeResponse('{"streaming_url": "/media/video.mp4"}', final_url="https://b.example/api/end")
+        with pytest.raises(ExtractError) as exc_info:
+            resolve(_EMBED, _REFERER, FakeTransport().script(reply))
+        assert exc_info.value.category == "no_stream_url"

@@ -4,6 +4,7 @@ import pytest
 
 from alt_ani_cli.content import EXCEPTIONS_PL, error_text
 from alt_ani_cli.player.validation import InvalidStreamUrlError, is_player_url, require_player_url
+from alt_ani_core.rules.stream_url import is_stream_url
 
 _ACCEPTED = {
     "http": "http://cdn.example/v.mp4",
@@ -28,6 +29,9 @@ _REJECTED = {
     "none": None,
     "bytes": b"https://cdn.example/v.mp4",
     "number": 7,
+    "bool": True,
+    "list": ["https://cdn.example/v.mp4"],
+    "dict": {"url": "https://cdn.example/v.mp4"},
     "empty": "",
     "blank": "  ",
     "long-option": "--script=https://cdn.example/x.lua",
@@ -88,6 +92,12 @@ _WITH_SECRETS = {
 
 @pytest.mark.unit
 class TestIsPlayerUrl:
+    def test_players_and_extractors_share_one_rule(self):
+        assert is_player_url is is_stream_url
+
+    def test_the_address_can_be_passed_by_name(self):
+        assert is_player_url(url="https://cdn.example/v.mp4") is True
+
     @pytest.mark.parametrize("url", _ACCEPTED.values(), ids=_ACCEPTED)
     def test_accepts_absolute_http_addresses(self, url):
         assert is_player_url(url) is True
