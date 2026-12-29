@@ -8,12 +8,12 @@ _FORBIDDEN_CHARS_RE = re.compile(r"[\s\\\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 _FORBIDDEN_HOST_CHARS_RE = re.compile(r"[<>^|]")
 
 
-def is_stream_url(value: object) -> TypeGuard[str]:
-    """The value is judged as it is, never repaired."""
-    if not isinstance(value, str) or _FORBIDDEN_CHARS_RE.search(value):
+def is_stream_url(url: object) -> TypeGuard[str]:
+    """The address is judged as it is, never repaired."""
+    if not isinstance(url, str) or _FORBIDDEN_CHARS_RE.search(url):
         return False
     try:
-        parts = urlsplit(value)
+        parts = urlsplit(url)
         port = parts.port
     except ValueError:
         return False
