@@ -9,11 +9,12 @@ import pytest
 
 from alt_ani_cli.content import EXCEPTIONS_PL
 from alt_ani_cli.noninteractive import run
-from alt_ani_core import diagnostics
+from alt_ani_core import diagnostics, download
 from alt_ani_core.config import GUEST_AUTH, SHINDEN_API_BASE, SHINDEN_XHR_BASE, ExtractOptions
 from alt_ani_core.errors import DownloadFailedError, FilterMismatchError, IncompleteEpisodeListError, NoStreamError
 from alt_ani_core.events import ExtractorFallback, HostDeferred, SourceAttemptFailed, XhrFallback
 from alt_ani_core.extract import HOST_RULES, HostRule, dood
+from alt_ani_core.extract.common import ExtractError
 from alt_ani_core.history.sqlite import SqliteHistory
 from alt_ani_core.messages import MESSAGES
 from alt_ani_core.models import ExtractionFailure, SearchResults, SeriesHit
@@ -1005,6 +1006,63 @@ class TestMainInvalidStreamUrl:
         assert "SECRET" not in captured.out + captured.err + console.text + log
         assert "event=playback_result" not in log
         assert "exc=InvalidStreamUrlError" in log
+
+
+@pytest.mark.unit
+class TestMainDownloadRefusedFlyfStream:
+    """The real downloader and yt-dlp stay behind the spy, so an accepted address would end in yt-dlp's raw ValueError."""
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"url": "https://[2001:db8::1", "token": "tok"},
+            {
+                "url": "https://USER_SECRET:PASS_SECRET@[2001:db8::1:PORT_SECRET/PATH_SECRET?t=QUERY_SECRET#FRAGMENT_SECRET",
+                "token": "TOKEN_SECRET",
+            },
+        ],
+        ids=["broken-ipv6", "secrets"],
+    )
+    def test_never_reaches_the_downloader(self, body, site, transport, run_main, console, cli_paths, capsys, diag_log):
+        embed_url = "https://flyf.lat/embed/abc"
+        site.series([_EP1])
+        site.embed("11", embed_url)
+        site.episode(_EP1, [_PLAYER_A])
+        transport.route("https://api.flyfile.app/", json.dumps(body))
+        with (
+            patch(
+                "alt_ani_core.extract.ytdlp_resolver.resolve", side_effect=ExtractError("Unsupported URL", "unsupported_host")
+            ) as ytdlp,
+            patch("alt_ani_core.download.run", wraps=download.run) as downloader,
+            patch("alt_ani_cli.player.runner.play") as play,
+        ):
+            result = run_main(["--url", SERIES_URL, "-d", "-e", "1"])
+
+        assert result.code is None
+        downloader.assert_not_called()
+        play.assert_not_called()
+        assert [c.args[0] for c in ytdlp.call_args_list] == [embed_url]
+        assert len([url for url in transport.urls if url.startswith("https://api.flyfile.app/")]) == 1
+        assert console.of("warn")[-1] == "Żaden player nie zadziałał dla odcinka 1 — pomijam."
+        assert console.of("success") == []
+        assert not cli_paths.downloads_dir.exists()
+        assert _watch_history(cli_paths) == []
+        assert SqliteHistory(cli_paths.history_db).download_entries() == []
+        assert result.engine.health.state("flyf.lat") is HostState.UNKNOWN
+
+        captured, log = capsys.readouterr(), diag_log()
+        (resolved,) = [line for line in log.splitlines() if "event=resolve_result" in line]
+        fields = (
+            "ok=False",
+            "layer=custom",
+            "category=no_stream_url",
+            "used_fallback=True",
+            "fallback_category=unsupported_host",
+        )
+        assert [field for field in fields if field not in resolved.split()] == []
+        assert "event=host_health" not in log
+        shown = captured.out + captured.err + console.text + log
+        assert [text for text in ("Traceback", "SECRET", "2001:db8", "Pobieranie:") if text in shown] == []
 
 
 @pytest.mark.unit

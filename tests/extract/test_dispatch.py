@@ -540,11 +540,18 @@ _API_EMBEDS = {
     "vidara": "https://ykfrtza.com/e/abc",
     "playmate": "https://playmate.to/embed/abc",
     "lycoris": "https://lycoris.cafe/embed?id=1&episode=2",
+    "flyf": "https://flyf.lat/embed/abc",
+    "flyf-www": "https://www.flyf.lat/embed/abc",
 }
 _API_REFUSED = {
     "vidara": {"streaming_url": "https://cdn.example:PORT_SECRET/PATH_SECRET.m3u8?t=QUERY_SECRET"},
     "playmate": {"sx": "https://USER_SECRET:PASS_SECRET@cdn.example/hls/master.txt"},
     "lycoris": {"episodeInfo": {"primarySource": {"FHD": "/PATH_SECRET/v.mp4?t=QUERY_SECRET"}}},
+    "flyf": {
+        "url": "https://USER_SECRET:PASS_SECRET@cdn.example:PORT_SECRET/PATH_SECRET?t=QUERY_SECRET#FRAGMENT_SECRET",
+        "token": "TOKEN_SECRET",
+    },
+    "flyf-www": {"url": "https://cdn.example/PATH_SECRET", "token": "a/TOKEN_SECRET"},
 }
 
 
@@ -560,8 +567,10 @@ class TestApiStreamUrlContract:
                 {"episodeInfo": {"primarySource": {"FHD": "/media/v.mp4", "HD": "https://cdn.example/hd.mp4"}}},
                 "https://cdn.example/hd.mp4",
             ),
+            ("flyf", {"url": "https://cdn.example/base/", "token": "tok"}, "https://cdn.example/base/raw/tok"),
+            ("flyf-www", {"url": "https://cdn.example/base/", "token": "tok"}, "https://cdn.example/base/raw/tok"),
         ],
-        ids=["vidara", "playmate", "lycoris-mixed"],
+        ids=["vidara", "playmate", "lycoris-mixed", "flyf", "flyf-www"],
     )
     def test_usable_answer_needs_no_fallback(self, api, body, url):
         on_fallback = MagicMock()
@@ -569,6 +578,7 @@ class TestApiStreamUrlContract:
         with patch("alt_ani_core.extract.ytdlp_resolver.resolve") as mock_ytdlp:
             stream = resolve(_API_EMBEDS[api], _REFERER, transport=transport, on_fallback=on_fallback)
         assert [v.url for v in stream.variants] == [url]
+        assert len(transport.requests) == 1
         mock_ytdlp.assert_not_called()
         on_fallback.assert_not_called()
 
@@ -580,11 +590,12 @@ class TestApiStreamUrlContract:
         with patch("alt_ani_core.extract.ytdlp_resolver.resolve", return_value=_STREAM) as mock_ytdlp:
             stream = resolve(embed_url, _REFERER, transport=transport, on_fallback=on_fallback)
         assert stream is _STREAM
+        assert len(transport.requests) == 1
         mock_ytdlp.assert_called_once_with(embed_url, _REFERER, None)
         on_fallback.assert_called_once()
         event, host, exc_text = on_fallback.call_args.args
         assert (event, host) == ("extractor_fallback", embed_url.split("/")[2])
-        assert exc_text == f"ExtractError: {MESSAGES[api]['no_stream_url'].format(embed_url=host)}"
+        assert exc_text == f"ExtractError: {MESSAGES[api.removesuffix('-www')]['no_stream_url'].format(embed_url=host)}"
 
     @pytest.mark.parametrize("api", _API_REFUSED)
     def test_failed_fallback_keeps_both_causes_without_leaking(self, api):
