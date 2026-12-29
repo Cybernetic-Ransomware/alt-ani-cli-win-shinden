@@ -1,3 +1,4 @@
+import base64
 import io
 import traceback
 from unittest.mock import MagicMock, call
@@ -694,6 +695,43 @@ class TestRefusedApiStreamUrl:
         names = ("layer", "category", "used_fallback", "fallback_layer", "fallback_category")
         assert [first.kwargs[name] for name in names] == ["custom", "no_stream_url", True, "ytdlp", "unsupported_host"]
         assert "SECRET" not in repr(diag.resolve_result.call_args_list) + repr(sink.events)
+
+
+@pytest.mark.unit
+class TestRefusedNativeStreamUrl:
+    @pytest.mark.parametrize(
+        ("host", "replies", "category", "state"),
+        [
+            ("dood.la", ["$.get('/pass_md5/1/abc')", "BODY_SECRET"], "no_stream_url", HostState.UNKNOWN),
+            (
+                "mp4upload.com",
+                [f'{{"file": "{base64.b64encode(b"https://cdn.example:PORT_SECRET/v.mp4").decode()}"}}'],
+                "parser_drift",
+                HostState.DEGRADED,
+            ),
+        ],
+        ids=["dood", "mp4upload"],
+    )
+    def test_refused_address_never_makes_the_host_healthy(
+        self, opened, transport, embed_seam, diag, sink, monkeypatch, host, replies, category, state
+    ):
+        engine, session = opened()
+        embed_seam.return_value = EmbedURL(url=f"https://{host}/e/a1", referer="https://shinden.pl/")
+        pending = iter(replies)
+        transport.route(f"https://{host}/", lambda _request: next(pending))
+        ytdlp = MagicMock(side_effect=ExtractError("Unsupported URL", "unsupported_host"))
+        monkeypatch.setattr(extract.ytdlp_resolver, "resolve", ytdlp)
+
+        with pytest.raises(SourcesExhaustedError):
+            session.resolve(_PLAYER_A)
+
+        assert next(pending, None) is None
+        ytdlp.assert_called_once()
+        assert engine.health.state(host) == state
+        (result,) = diag.resolve_result.call_args_list
+        assert result.args[:3] == (host, False, "NoStreamError")
+        assert (result.kwargs["category"], result.kwargs["fallback_category"]) == (category, "unsupported_host")
+        assert "SECRET" not in repr(result) + repr(sink.events)
 
 
 @pytest.mark.unit

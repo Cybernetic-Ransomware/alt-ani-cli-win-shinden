@@ -613,6 +613,87 @@ class TestApiStreamUrlContract:
         assert "SECRET" not in shown and "cdn.example" not in shown
 
 
+_DOOD_PAGE = "<script>$.get('/pass_md5/12/abc'); makePlay('?token=tok123');</script>"
+
+
+def _mp4upload_page(url: str) -> str:
+    return f'{{"file": "{base64.b64encode(url.encode()).decode()}"}}'
+
+
+@pytest.mark.unit
+class TestNativeStreamUrlContract:
+    _DOOD = "https://dood.yt/e/abc"
+    _MP4UPLOAD = "https://www.mp4upload.com/embed-abc.html"
+    _REFUSED = [
+        pytest.param(_DOOD, [_DOOD_PAGE, "<html>BODY_SECRET https://cdn.example/v</html>"], CATEGORY_NO_STREAM_URL, id="dood"),
+        pytest.param(
+            _MP4UPLOAD,
+            [_mp4upload_page("https://USER_SECRET:pw@cdn.example:PORT_SECRET/PATH_SECRET.mp4?t=QUERY_SECRET")],
+            CATEGORY_PARSER_DRIFT,
+            id="mp4upload",
+        ),
+    ]
+
+    @pytest.mark.parametrize(
+        ("embed_url", "replies", "url"),
+        [
+            (_DOOD, [_DOOD_PAGE, "https://cdn.example/v~\n"], "https://cdn.example/v~?token=tok123&expiry=1000000"),
+            (_MP4UPLOAD, [_mp4upload_page("https://cdn.example/media/v.mp4")], "https://cdn.example/media/v.mp4"),
+        ],
+        ids=["dood", "mp4upload"],
+    )
+    def test_usable_answer_needs_no_fallback(self, embed_url, replies, url):
+        on_fallback = MagicMock()
+        transport = FakeTransport().script(*replies)
+        with (
+            patch("alt_ani_core.extract.dood.time.time", return_value=1000.0),
+            patch("alt_ani_core.extract.ytdlp_resolver.resolve") as mock_ytdlp,
+        ):
+            stream = resolve(embed_url, _REFERER, transport=transport, on_fallback=on_fallback)
+        assert [v.url for v in stream.variants] == [url]
+        assert len(transport.requests) == len(replies)
+        mock_ytdlp.assert_not_called()
+        on_fallback.assert_not_called()
+
+    @pytest.mark.parametrize(("embed_url", "replies", "category"), _REFUSED)
+    def test_refused_answer_falls_back_once_with_the_embed_url(self, embed_url, replies, category):
+        on_fallback = MagicMock()
+        transport = FakeTransport().script(*replies)
+        with patch("alt_ani_core.extract.ytdlp_resolver.resolve", return_value=_STREAM) as mock_ytdlp:
+            stream = resolve(embed_url, _REFERER, transport=transport, on_fallback=on_fallback)
+        assert stream is _STREAM
+        assert len(transport.requests) == len(replies)
+        mock_ytdlp.assert_called_once_with(embed_url, _REFERER, None)
+        on_fallback.assert_called_once()
+        assert on_fallback.call_args.args[:2] == ("extractor_fallback", embed_url.split("/")[2])
+
+    @pytest.mark.parametrize(("embed_url", "replies", "category"), _REFUSED)
+    def test_failed_fallback_keeps_both_causes_without_leaking(self, embed_url, replies, category):
+        on_fallback = MagicMock()
+        transport = FakeTransport().script(*replies)
+        with (
+            patch(
+                "alt_ani_core.extract.ytdlp_resolver.resolve",
+                side_effect=ExtractError("Unsupported URL", "unsupported_host"),
+            ) as mock_ytdlp,
+            pytest.raises(NoStreamError) as exc_info,
+        ):
+            resolve(embed_url, _REFERER, transport=transport, on_fallback=on_fallback)
+
+        mock_ytdlp.assert_called_once()
+        on_fallback.assert_called_once()
+        assert len(transport.requests) == len(replies)
+        assert exc_info.value.failure == ExtractionFailure(
+            layer="custom",
+            category=category,
+            used_fallback=True,
+            fallback_layer="ytdlp",
+            fallback_category="unsupported_host",
+        )
+        shown = repr(on_fallback.call_args) + repr(exc_info.value) + "".join(traceback.format_exception(exc_info.value))
+        assert "SECRET" not in shown and "cdn.example" not in shown
+
+
 @pytest.mark.unit
 class TestDoodEmbedRestriction:
     _URL = "https://dood.yt/e/testfilecode?token=SECRET"
@@ -673,6 +754,21 @@ class TestDoodEmbedRestriction:
         assert (failure.layer, failure.category, failure.used_fallback) == ("custom", CATEGORY_PARSER_DRIFT, True)
         for text in (exc_text, str(exc_info.value), str(exc_info.value.__cause__).replace(repr(self._URL), "")):
             assert not any(leak in text for leak in ("SECRET", "b.example"))
+
+    def test_refusal_in_the_pass_md5_answer_also_ends_the_attempt(self):
+        transport = FakeTransport().script(_DOOD_PAGE, self._BODY)
+        on_fallback = MagicMock()
+        with (
+            patch("alt_ani_core.extract.ytdlp_resolver.resolve") as mock_ytdlp,
+            pytest.raises(NoStreamError) as exc_info,
+        ):
+            resolve(self._URL, _REFERER, transport=transport, on_fallback=on_fallback)
+
+        assert len(transport.requests) == 2
+        mock_ytdlp.assert_not_called()
+        on_fallback.assert_not_called()
+        assert isinstance(exc_info.value.__cause__, FinalExtractError)
+        assert exc_info.value.failure == ExtractionFailure(layer="custom", category=CATEGORY_NO_STREAM_URL)
 
     def test_cancel_during_the_refused_request_wins_over_the_refusal(self):
         cancel = CancelToken()

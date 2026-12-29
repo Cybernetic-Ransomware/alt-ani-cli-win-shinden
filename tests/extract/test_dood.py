@@ -8,9 +8,10 @@ import pytest
 from alt_ani_core.config import USER_AGENT
 from alt_ani_core.extract.common import CATEGORY_PARSER_DRIFT, ExtractError, FinalExtractError
 from alt_ani_core.extract.dood import resolve
+from alt_ani_core.messages import MESSAGES
 from alt_ani_core.models import StreamProtocol
 from alt_ani_core.testing import FakeResponse, FakeTransport
-from alt_ani_core.transport.api import EXTRACTOR_PROFILE
+from alt_ani_core.transport.api import EXTRACTOR_PROFILE, HttpStatusError
 
 _EMBED = "https://dood.la/e/xyz"
 _REFERER = "https://shinden.pl/"
@@ -241,3 +242,62 @@ class TestResolveDoodAfterRedirect:
         assert err.__cause__ is None and err.__context__ is None
         shown = str(err) + repr(err) + "".join(traceback.format_exception(err))
         assert [s for s in (*_SECRETS, final_url) if s in shown] == []
+
+
+@pytest.mark.unit
+class TestDoodPassMd5Answer:
+    @pytest.mark.parametrize(
+        ("page", "answer"),
+        [
+            pytest.param(_PAGE_WITH_TOKEN, "", id="empty"),
+            pytest.param(_PAGE_NO_TOKEN, " \r\n\t", id="blank"),
+            pytest.param(_PAGE_WITH_TOKEN, "<html><a href='https://cdn.example/BODY_SECRET'>x</a></html>", id="html"),
+            pytest.param(_PAGE_NO_TOKEN, "File BODY_SECRET is not available", id="text"),
+            pytest.param(_PAGE_WITH_TOKEN, "/PATH_SECRET/v?t=QUERY_SECRET", id="relative"),
+            pytest.param(_PAGE_NO_TOKEN, "//cdn.example/PATH_SECRET", id="protocol-relative"),
+            pytest.param(_PAGE_WITH_TOKEN, "https://cdn.example:PORT_SECRET/v", id="bad-port"),
+            pytest.param(_PAGE_NO_TOKEN, "https://USER_SECRET:pw@cdn.example/v", id="login"),
+            pytest.param(_PAGE_WITH_TOKEN, "ftp://cdn.example/PATH_SECRET", id="scheme"),
+            pytest.param(_PAGE_NO_TOKEN, "https://cdn.example/PATH_SECRET\nhttps://cdn.example/v", id="two-addresses"),
+        ],
+    )
+    def test_unusable_answer_is_reported_without_repeating_it(self, page, answer):
+        transport = FakeTransport().script(page, answer)
+        with pytest.raises(ExtractError) as exc_info:
+            resolve(_EMBED, _REFERER, transport)
+
+        exc = exc_info.value
+        assert type(exc) is ExtractError
+        assert (exc.category, exc.http_status) == ("no_stream_url", None)
+        assert str(exc) == MESSAGES["dood"]["no_stream_url"]
+        assert exc.__cause__ is None and exc.__context__ is None
+        shown = repr(exc) + "".join(traceback.format_exception(exc))
+        assert "SECRET" not in shown and "cdn.example" not in shown
+        assert transport.urls == [_EMBED, "https://dood.la/pass_md5/12/abc-DEF_9"]
+
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"])
+    def test_valid_address_without_a_page_token_is_returned_unchanged(self, newline):
+        url = "HTTPS://CDN.example:8443//A/b%2Fc/v~?b=2&a=1&b=1&sig=x%2Fy%3D"
+        stream = resolve(_EMBED, _REFERER, FakeTransport().script(_PAGE_NO_TOKEN, f"{url}{newline}"))
+        assert stream.default.url == url
+
+    def test_valid_address_keeps_its_port_and_encoding_before_the_page_token(self):
+        transport = FakeTransport().script(_PAGE_WITH_TOKEN, "https://cdn.example:8443/b%2Fc/v~\r\n")
+        with patch("alt_ani_core.extract.dood.time.time", return_value=1000.0):
+            stream = resolve(_EMBED, _REFERER, transport)
+        assert stream.default.url == "https://cdn.example:8443/b%2Fc/v~?token=tok123abc&expiry=1000000"
+
+    def test_refusal_as_the_whole_answer_is_final(self):
+        """Synthetic: the refusal has only been seen on the embed page of a live host."""
+        transport = FakeTransport().script(_PAGE_WITH_TOKEN, f"{_EMBED_RESTRICTED}\n")
+        with pytest.raises(FinalExtractError) as exc_info:
+            resolve(_EMBED, _REFERER, transport)
+        assert str(exc_info.value) == MESSAGES["dood"]["embed_restricted"]
+        assert (exc_info.value.category, exc_info.value.http_status) == ("no_stream_url", None)
+        assert len(transport.requests) == 2
+
+    @pytest.mark.parametrize("answer", ["", _EMBED_RESTRICTED])
+    def test_http_error_wins_over_the_answer_text(self, answer):
+        transport = FakeTransport().script(_PAGE_WITH_TOKEN, FakeResponse(answer, status_code=403))
+        with pytest.raises(HttpStatusError):
+            resolve(_EMBED, _REFERER, transport)

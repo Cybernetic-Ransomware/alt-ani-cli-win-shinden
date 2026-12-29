@@ -13,6 +13,7 @@ from alt_ani_core.extract.common import (
     single_stream,
 )
 from alt_ani_core.messages import MESSAGES as EXCEPTIONS
+from alt_ani_core.rules.stream_url import is_stream_url
 from alt_ani_core.transport.api import EXTRACTOR_PROFILE, Transport
 
 _PASS_MD5_RE = re.compile(r"/pass_md5/([a-zA-Z0-9/_-]+)")
@@ -62,6 +63,11 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
         )
         resp2.raise_for_status()
         token_base = resp2.text.strip()
+
+    if token_base == _EMBED_RESTRICTED:
+        raise FinalExtractError(EXCEPTIONS["dood"]["embed_restricted"], CATEGORY_NO_STREAM_URL)
+    if not is_stream_url(token_base):
+        raise ExtractError(EXCEPTIONS["dood"]["no_stream_url"], CATEGORY_NO_STREAM_URL)
 
     m_token = _TOKEN_RE.search(html)
     token = m_token.group(1) if m_token else ""
