@@ -10,6 +10,7 @@ from alt_ani_core.extract.common import (
 )
 from alt_ani_core.messages import MESSAGES as EXCEPTIONS
 from alt_ani_core.models import StreamVariant
+from alt_ani_core.rules.stream_url import is_stream_url
 
 _HTML_EXTS = frozenset({"html", "htm", "xhtml"})
 
@@ -83,13 +84,22 @@ def _protocol(fmt: dict, url: str) -> StreamProtocol:
     return sniff_protocol(url)
 
 
+def _reported_address(fmt: dict) -> object:
+    """An invalid url is not replaced by the manifest, which may be the master playlist rather than this quality."""
+    url = fmt.get("url")
+    return fmt.get("manifest_url") if url is None or url == "" else url
+
+
 def _url_of(fmt: dict) -> str:
-    return fmt.get("url") or fmt.get("manifest_url") or ""
+    address = _reported_address(fmt)
+    return address if is_stream_url(address) else ""
 
 
 def _is_html(fmt: dict) -> bool:
     """yt-dlp may derive ext from the URL alone, so an HLS/DASH manifest can carry ext=html."""
-    return _protocol(fmt, _url_of(fmt)) is StreamProtocol.PROGRESSIVE and str(fmt.get("ext") or "").lower() in _HTML_EXTS
+    url = _url_of(fmt)
+    is_html_ext = str(fmt.get("ext") or "").lower() in _HTML_EXTS
+    return bool(url) and is_html_ext and _protocol(fmt, url) is StreamProtocol.PROGRESSIVE
 
 
 def _is_playable(fmt: dict, html_urls: set[str]) -> bool:
@@ -151,7 +161,7 @@ def resolve(embed_url: str, referer: str, options: ExtractOptions | None = None)
     is_storyboard = info.get("vcodec") == "none" and info.get("acodec") == "none"
     top_level_ok = _is_playable(info, html_urls) and not is_storyboard
     # yt-dlp copies its best pick to the top level, so headers next to a rejected URL belong to that URL only
-    shared_headers = info.get("http_headers") if top_level_ok or not _url_of(info) else None
+    shared_headers = info.get("http_headers") if top_level_ok or _reported_address(info) in (None, "") else None
 
     def variant(fmt: dict, label: str = "") -> StreamVariant:
         own = fmt.get("http_headers")

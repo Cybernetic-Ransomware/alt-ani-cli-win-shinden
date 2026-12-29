@@ -735,6 +735,91 @@ class TestRefusedNativeStreamUrl:
 
 
 @pytest.mark.unit
+class TestRefusedYtdlpStreamUrl:
+    _URL_A = "https://www.cda.pl/video/a1"
+    _INFO = {
+        "url": "https://cdn.example:PORT_SECRET/PATH_SECRET.mp4?t=QUERY_SECRET#FRAGMENT_SECRET",
+        "formats": [{"url": "https://USER_SECRET:PASS_SECRET@cdn.example/v.mp4", "height": 720}],
+    }
+    _GOOD_INFO = {"url": "https://cdn.example/v.mp4"}
+
+    @pytest.fixture
+    def extract_info(self, monkeypatch):
+        mock = MagicMock(name="extract_info", return_value=self._INFO)
+        monkeypatch.setattr(YoutubeDL, "extract_info", mock)
+        return mock
+
+    @pytest.fixture
+    def embeds(self, embed_seam, transport):
+        embed_a = EmbedURL(url=self._URL_A, referer="https://shinden.pl/")
+        embed_b = EmbedURL(url="https://playmate.to/embed/b1", referer="https://shinden.pl/")
+        embed_seam.side_effect = _embeds({"a1": embed_a, "b1": embed_b})
+        transport.route("https://playmate.to/", '{"sx": "https://cdn.example/hls/b/master.txt"}')
+        return embed_seam
+
+    def test_walk_moves_on_and_only_the_working_host_is_healthy(self, opened, extract_info, embeds, diag_events, sink):
+        engine, session = opened()
+
+        resolved = session.resolve(_PLAYER_A, candidates=[_PLAYER_A, _PLAYER_B], policy=WALK)
+
+        assert (resolved.source, resolved.stream.default.url) == (_PLAYER_B, "https://cdn.example/hls/b/master.txt")
+        assert _resolved_ids(embeds) == ["a1", "b1"]
+        extract_info.assert_called_once()
+        assert engine.health.state("cda.pl") is HostState.UNKNOWN
+        assert engine.health.state("playmate.to") is HostState.HEALTHY
+        assert [(f["host"], f["to_state"]) for e, f in diag_events if e == "host_health"] == [("playmate.to", "healthy")]
+        first, second = [fields for event, fields in diag_events if event == "resolve_result"]
+        assert (first["host"], first["ok"], second["host"], second["ok"]) == ("cda.pl", False, "playmate.to", True)
+        assert (first["layer"], first["category"], first["used_fallback"]) == ("ytdlp", "no_stream_url", False)
+        assert [e.player for e in sink.of(SourceAttemptFailed)] == ["PlayerA"]
+        assert "SECRET" not in repr(diag_events) + repr(sink.events)
+
+    def test_single_exhausts_a_fresh_embed_after_one_attempt(self, opened, extract_info, embeds, sink, tmp_path):
+        session = opened()[1]
+        log = diagnostics.configure(tmp_path / "diag")
+
+        with pytest.raises(SourcesExhaustedError) as exc_info:
+            session.resolve(_PLAYER_A, candidates=[_PLAYER_A, _PLAYER_B], policy=SINGLE)
+
+        assert [(a.source, a.error) for a in exc_info.value.attempts] == [(_PLAYER_A, "NoStreamError")]
+        assert _resolved_ids(embeds) == ["a1"]
+        extract_info.assert_called_once()
+        written = log.read_text(encoding="utf-8")
+        assert "host=cda.pl ok=False" in written
+        shown = written + repr(sink.events) + repr(exc_info.value) + "".join(traceback.format_exception(exc_info.value))
+        assert "SECRET" not in shown
+
+    def test_remembered_embed_is_refreshed_once(self, opened, extract_info, embeds, diag):
+        session = opened()[1]
+        assert session.probe_hosts([_PLAYER_A]) is None
+        embeds.reset_mock()
+        extract_info.side_effect = [self._INFO, self._GOOD_INFO]
+
+        resolved = session.resolve(_PLAYER_A)
+
+        assert resolved.stream.default.url == self._GOOD_INFO["url"]
+        assert _resolved_ids(embeds) == ["a1"]
+        assert extract_info.call_count == 2
+        assert [c.args[1] for c in diag.resolve_result.call_args_list] == [True]
+
+    def test_deferred_candidate_fails_its_last_resort_without_becoming_healthy(
+        self, opened, transport, extract_info, embeds, sink
+    ):
+        engine, session = opened()
+        engine.health.record("cda.pl", "seed", Signal.HARD)
+        transport.route("https://playmate.to/", "{}")
+        extract_info.side_effect = [ExtractError("Unsupported URL", "unsupported_host"), self._INFO]
+
+        with pytest.raises(SourcesExhaustedError) as exc_info:
+            session.resolve(_PLAYER_A, candidates=[_PLAYER_A, _PLAYER_B], policy=WALK)
+
+        assert [a.source for a in exc_info.value.attempts] == [_PLAYER_B, _PLAYER_A]
+        assert len(sink.of(HostLastResort)) == 1
+        assert extract_info.call_count == 2
+        assert engine.health.state("cda.pl") is HostState.UNKNOWN
+
+
+@pytest.mark.unit
 class TestRedaction:
     def test_events_redact_query_values_while_the_extractor_gets_the_real_url(self, session, embed_seam, extract_seam, sink):
         embed_seam.return_value = EmbedURL(url="https://vidawra.cc/e/abc123?t=EMBED_SECRET", referer="https://shinden.pl/")

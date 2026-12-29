@@ -1158,6 +1158,94 @@ class TestRealYtdlpFailureDiagnostics:
         assert exc_info.value.failure.fallback_http_status == 503
 
 
+_INVALID_FORMATS = [
+    {"url": "https://USER_SECRET:PASS_SECRET@cdn.example/v.mp4", "height": 720, "protocol": "https"},
+    {
+        "url": "https://cdn.example:PORT_SECRET/PATH_SECRET.mp4?t=QUERY_SECRET#FRAGMENT_SECRET",
+        "height": 1080,
+        "protocol": "https",
+    },
+]
+
+
+def _after_fallback(layer: str, category: str) -> ExtractionFailure:
+    return ExtractionFailure(
+        layer=layer,
+        category=category,
+        used_fallback=True,
+        fallback_layer="ytdlp",
+        fallback_category=CATEGORY_NO_STREAM_URL,
+    )
+
+
+_YTDLP_ROUTES = {
+    "ytdlp-only": ("https://www.cda.pl/video/abc", ExtractionFailure(layer="ytdlp", category=CATEGORY_NO_STREAM_URL)),
+    "custom": ("https://ykfrtza.com/e/abc", _after_fallback("custom", CATEGORY_NO_STREAM_URL)),
+    "jwplayer": ("https://streamwish.com/e/abc", _after_fallback("jwplayer", CATEGORY_PARSER_DRIFT)),
+    "unknown-host": ("https://unknownhost.example/e/abc", _after_fallback("jwplayer", CATEGORY_PARSER_DRIFT)),
+}
+
+
+@pytest.mark.unit
+class TestYtdlpStreamUrlContract:
+    """The yt-dlp adapter itself is never mocked here."""
+
+    @pytest.mark.parametrize(("url", "failure"), _YTDLP_ROUTES.values(), ids=_YTDLP_ROUTES)
+    def test_valid_format_among_invalid_ones_is_returned(self, url, failure):
+        good = {"url": "https://cdn.example/480.mp4", "height": 480, "protocol": "https"}
+        info = {**_INVALID_FORMATS[-1], "formats": [good, *_INVALID_FORMATS]}
+        on_fallback = MagicMock()
+        with patch.object(YoutubeDL, "extract_info", return_value=info) as extract_info:
+            stream = resolve(url, _REFERER, transport=FakeTransport().script("{}"), on_fallback=on_fallback)
+        assert [(v.label, v.url) for v in stream.variants] == [("480p", good["url"])]
+        extract_info.assert_called_once()
+        assert on_fallback.call_count == failure.used_fallback
+
+    @pytest.mark.parametrize(("url", "failure"), _YTDLP_ROUTES.values(), ids=_YTDLP_ROUTES)
+    def test_only_invalid_formats_fail_without_leaking(self, url, failure):
+        info = {**_INVALID_FORMATS[-1], "formats": _INVALID_FORMATS}
+        on_fallback = MagicMock()
+        with (
+            patch.object(YoutubeDL, "extract_info", return_value=info) as extract_info,
+            pytest.raises(NoStreamError) as exc_info,
+        ):
+            resolve(url, _REFERER, transport=FakeTransport().script("{}"), on_fallback=on_fallback)
+        assert exc_info.value.failure == failure
+        extract_info.assert_called_once()
+        assert on_fallback.call_count == failure.used_fallback
+        shown = repr(on_fallback.call_args) + repr(exc_info.value) + "".join(traceback.format_exception(exc_info.value))
+        assert "SECRET" not in shown and "cdn.example" not in shown
+
+    @pytest.mark.parametrize(
+        ("playlists", "expected"),
+        [
+            ([(720, "720.m3u8"), (1080, "1080.m3u8")], {"720p": "720.m3u8", "1080p": "1080.m3u8"}),
+            ([(720, "720.m3u8"), (1080, "https://cdn.example:0/bad.m3u8")], {"720p": "720.m3u8"}),
+            ([(720, "720.m3u8"), (720, "https://cdn.example:0/bad.m3u8")], {"720p": "720.m3u8"}),
+        ],
+        ids=["valid", "invalid-best-quality", "invalid-copy-of-the-same-quality"],
+    )
+    def test_hls_master_parsed_by_the_real_ytdlp(self, playlists, expected):
+        url = "https://unknownhost.example/hls/master"
+        entries = [
+            f"#EXT-X-STREAM-INF:BANDWIDTH={(i + 1) * 1000000},RESOLUTION={height}x{height}\n{uri}\n"
+            for i, (height, uri) in enumerate(playlists)
+        ]
+        pages = {
+            url: ("#EXTM3U\n" + "".join(entries)).encode(),
+            "https://unknownhost.example/hls/720.m3u8": b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n1.ts\n#EXT-X-ENDLIST\n",
+        }
+        with (
+            patch("alt_ani_core.extract.jwplayer.resolve", side_effect=ExtractError("no url", CATEGORY_PARSER_DRIFT)),
+            _ytdlp_serves(pages, []),
+        ):
+            stream = resolve(url, _REFERER, transport=_TRANSPORT)
+        assert {v.label: v.url for v in stream.variants} == {
+            label: f"https://unknownhost.example/hls/{name}" for label, name in expected.items()
+        }
+        assert stream.default.label == list(expected)[-1]
+
+
 @pytest.mark.unit
 class TestResolverFamily:
     @pytest.mark.parametrize(
