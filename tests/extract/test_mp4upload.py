@@ -2,12 +2,14 @@
 
 import base64
 import traceback
+from unittest.mock import patch
 
 import pytest
 
 from alt_ani_core.config import USER_AGENT
 from alt_ani_core.extract.common import CATEGORY_PARSER_DRIFT, ExtractError
 from alt_ani_core.extract.mp4upload import resolve
+from alt_ani_core.messages import MESSAGES
 from alt_ani_core.models import StreamProtocol
 from alt_ani_core.testing import FakeResponse, FakeTransport
 from alt_ani_core.transport.api import EXTRACTOR_PROFILE
@@ -102,8 +104,9 @@ _FINAL = "https://b.example:8443/player/v2/index.html?sig=DOC_SECRET#DOC_FRAGMEN
 _SOURCE = "../media/video.mp4?b=%2F2&a=1"
 
 
-def _base64_page(url: str) -> str:
-    return f'{{"file": "{base64.b64encode(url.encode()).decode()}"}}'
+def _base64_page(url: str | bytes) -> str:
+    raw = url.encode() if isinstance(url, str) else url
+    return f'{{"file": "{base64.b64encode(raw).decode()}"}}'
 
 
 @pytest.mark.unit
@@ -199,3 +202,60 @@ class TestResolveRelativeSource:
         with pytest.raises(ExtractError) as exc_info:
             resolve(_REDIRECTED_EMBED, _REFERER, transport)
         assert exc_info.value.category == CATEGORY_PARSER_DRIFT
+
+
+_PADDED_PAGE = _base64_page("https://cdn.example/PATH_SECRET/v.mp4?ab")
+
+
+@pytest.mark.unit
+class TestBase64StreamUrl:
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param(_base64_page("http BODY_SECRET is not available"), id="text"),
+            pytest.param(_base64_page("httpfoo://cdn.example/PATH_SECRET/v.mp4"), id="scheme"),
+            pytest.param(_base64_page("https:///PATH_SECRET/media/video.mp4"), id="no-host"),
+            pytest.param(_base64_page("https://cdn.example:PORT_SECRET/v.mp4"), id="bad-port"),
+            pytest.param(_base64_page("https://USER_SECRET:pw@cdn.example/v.mp4"), id="login"),
+            pytest.param(_base64_page("https://cdn.example/v.mp4?t=QUERY_SECRET "), id="trailing-space"),
+            pytest.param(_base64_page("https://cdn.example/v.mp4?t=QUERY_SECRET\0"), id="trailing-control"),
+            pytest.param(_base64_page(b"https://cdn.example/PATH_SECRET/\xff\xfe.mp4"), id="bad-utf8"),
+            pytest.param(_PADDED_PAGE.replace("==", ""), id="missing-padding"),
+            pytest.param(_PADDED_PAGE.replace("==", "===="), id="excess-padding"),
+            pytest.param(_PADDED_PAGE.replace("==", "==QUJDRA=="), id="data-after-padding"),
+        ],
+    )
+    def test_unusable_value_is_parser_drift_without_secrets(self, body):
+        transport = FakeTransport().script(body)
+        # the spy proves that the value was decoded, not skipped by the page pattern
+        with (
+            patch("alt_ani_core.extract.mp4upload.base64.b64decode", wraps=base64.b64decode) as decode,
+            pytest.raises(ExtractError) as exc_info,
+        ):
+            resolve(_EMBED, _REFERER, transport)
+
+        decode.assert_called_once()
+        exc = exc_info.value
+        assert type(exc) is ExtractError and exc.category == CATEGORY_PARSER_DRIFT
+        assert str(exc) == MESSAGES["mp4upload"]["no_video_url"].format(embed_url=repr(_EMBED))
+        assert exc.__cause__ is None and exc.__context__ is None
+        shown = repr(exc) + "".join(traceback.format_exception(exc))
+        assert [s for s in ("SECRET", "cdn.example", decode.call_args.args[0]) if s in shown] == []
+        assert len(transport.requests) == 1
+
+    @pytest.mark.parametrize(
+        ("url", "protocol", "container"),
+        [
+            ("HTTPS://CDN.example:8443//Media/Episode-6.mp4", StreamProtocol.PROGRESSIVE, "mp4"),
+            ("https://cdn.example/A/manifest.mpd?b=2&a=1&b=1&sig=x%2Fy%3D", StreamProtocol.DASH, None),
+        ],
+        ids=["upper-case-scheme", "signed-dash"],
+    )
+    def test_valid_address_is_returned_unchanged(self, url, protocol, container):
+        stream = resolve(_EMBED, _REFERER, FakeTransport().script(_base64_page(url)))
+        assert (stream.default.url, stream.default.protocol, stream.default.container) == (url, protocol, container)
+
+    def test_explicit_address_wins_over_base64(self):
+        body = _base64_page("https://cdn.example/other/video.mp4") + "player.src('https://cdn.example/v/video.mp4')"
+        stream = resolve(_EMBED, _REFERER, FakeTransport().script(body))
+        assert stream.default.url == "https://cdn.example/v/video.mp4"
