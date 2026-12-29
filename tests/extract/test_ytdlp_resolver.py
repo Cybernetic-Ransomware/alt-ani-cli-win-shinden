@@ -91,6 +91,7 @@ class TestResolveYtdlp:
             ("https://cdn.example.com/v/master.m3u8?sig=1", StreamProtocol.HLS, None),
             ("https://cdn.example.com/v/manifest.mpd", StreamProtocol.DASH, None),
             ("https://cdn.example.com/v/video.mkv", StreamProtocol.PROGRESSIVE, "mkv"),
+            ("https://cdn.example.com/hls/v2/video.mkv", StreamProtocol.PROGRESSIVE, "mkv"),
             ("https://cdn.example.com/play/abc?file=x.m3u8", StreamProtocol.PROGRESSIVE, "mp4"),
         ],
     )
@@ -222,6 +223,7 @@ class TestHtmlResults:
             {**_HTML, "formats": [{"url": _HTML["url"], "height": 720}]},
             {**_HTML, "formats": [{"url": _HTML["url"]}]},
             {"formats": [{"url": _HTML["url"], "height": 720}, _HTML]},
+            {"url": "https://host.example/hls/v2/video.mp4", "ext": "html"},
         ],
         ids=[
             "top-level",
@@ -230,6 +232,7 @@ class TestHtmlResults:
             "rejected-top-level-repeated-with-height",
             "rejected-top-level-repeated-without-height",
             "both-copies-in-formats",
+            "unnamed-protocol-in-an-hls-directory",
         ],
     )
     def test_html_only_result_is_no_stream(self, info):

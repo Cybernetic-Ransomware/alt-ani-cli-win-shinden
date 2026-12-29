@@ -7,6 +7,7 @@ from alt_ani_core.rules.failure import CATEGORY_NO_STREAM_URL as CATEGORY_NO_STR
 from alt_ani_core.rules.failure import CATEGORY_PARSER_DRIFT as CATEGORY_PARSER_DRIFT
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_PROGRESSIVE_EXTS = ("mkv", "mp4", "webm")
 
 
 class ExtractError(ValueError):
@@ -57,11 +58,13 @@ def sniff_protocol(url: str) -> StreamProtocol:
         path = urlsplit(url).path.lower()
     except ValueError:
         path = url.lower()
-    if path.endswith(".m3u8") or "/hls/" in path or "m3u8" in path:
+    if path.endswith(".m3u8"):
         return StreamProtocol.HLS
     if path.endswith(".mpd"):
         return StreamProtocol.DASH
-    return StreamProtocol.PROGRESSIVE
+    if path.endswith(tuple(f".{ext}" for ext in _PROGRESSIVE_EXTS)):
+        return StreamProtocol.PROGRESSIVE
+    return StreamProtocol.HLS if "/hls/" in path or "m3u8" in path else StreamProtocol.PROGRESSIVE
 
 
 def container_of(url: str, protocol: StreamProtocol, fallback: str = "mp4") -> str | None:
@@ -72,7 +75,7 @@ def container_of(url: str, protocol: StreamProtocol, fallback: str = "mp4") -> s
         path = urlsplit(url).path.lower()
     except ValueError:
         return fallback
-    return next((ext for ext in ("mkv", "mp4", "webm") if path.endswith(f".{ext}")), fallback)
+    return next((ext for ext in _PROGRESSIVE_EXTS if path.endswith(f".{ext}")), fallback)
 
 
 def single_stream(url: str, headers: dict[str, str], protocol: StreamProtocol) -> Stream:
