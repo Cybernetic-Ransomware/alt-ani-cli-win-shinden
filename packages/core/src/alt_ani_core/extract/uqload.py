@@ -5,6 +5,7 @@ from alt_ani_core.extract.common import (
     CATEGORY_PARSER_DRIFT,
     ExtractError,
     Stream,
+    normalize_stream_url,
     single_stream,
     sniff_protocol,
 )
@@ -35,8 +36,8 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
 
     html = unpack_packer(resp.text)
     m2 = _FILE_RE.search(html)
-    if not m2:
+    url = normalize_stream_url(m2.group(1), resp.final_url) if m2 else None
+    if not url:
         raise ExtractError(EXCEPTIONS["uqload"]["no_video_url"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)
 
-    url = m2.group(1)
     return single_stream(url, {"Referer": embed_url, "User-Agent": USER_AGENT}, sniff_protocol(url))
