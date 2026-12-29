@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 import pytest
 
+from alt_ani_cli.content import EXCEPTIONS_PL
 from alt_ani_cli.noninteractive import run
 from alt_ani_core import diagnostics
 from alt_ani_core.config import GUEST_AUTH, SHINDEN_API_BASE, SHINDEN_XHR_BASE, ExtractOptions
@@ -970,6 +971,41 @@ class TestNoninteractiveXhrStop:
         assert result.code is None
         assert xhr_site.shown_ids == ["22", "22"]
         assert actions.play.call_count == 2
+
+
+@pytest.mark.unit
+class TestMainInvalidStreamUrl:
+    """The real runner and builders run; only the extractor, player lookup and process launch are replaced."""
+
+    @pytest.mark.parametrize("flags", [[], ["--no-detach"], ["--vlc"]], ids=["mpv", "mpv-attached", "vlc"])
+    def test_exits_1_without_a_process_history_or_the_next_episode(
+        self, flags, site, run_main, console, cli_paths, capsys, diag_log
+    ):
+        site.series([_EP1, _EP2])
+        for ep in (_EP1, _EP2):
+            site.episode(ep, [_PLAYER_A])
+        stream = make_stream("https://USER_SECRET:PASS_SECRET@cdn.example:PORT_SECRET/PATH_SECRET?token=QUERY_SECRET")
+        with (
+            patch("alt_ani_core.services.episode_session.extract.resolve", return_value=stream) as extract,
+            patch("alt_ani_cli.player.mpv._find", return_value="mpv"),
+            patch("alt_ani_cli.player.vlc._find", return_value="vlc"),
+            patch("alt_ani_cli.player.runner.subprocess.run", return_value=MagicMock(returncode=0)) as process_run,
+            patch("alt_ani_cli.player.runner.subprocess.Popen") as popen,
+        ):
+            result = run_main(["--url", SERIES_URL, "-e", "1-2", *flags])
+
+        assert result.code == 1
+        assert console.of("error") == [EXCEPTIONS_PL["player"]["invalid_stream_url"]]
+        assert console.of("success") == []
+        process_run.assert_not_called()
+        popen.assert_not_called()
+        extract.assert_called_once()
+        assert _watch_history(cli_paths) == []
+        captured, log = capsys.readouterr(), diag_log()
+        assert "Traceback" not in captured.err + log
+        assert "SECRET" not in captured.out + captured.err + console.text + log
+        assert "event=playback_result" not in log
+        assert "exc=InvalidStreamUrlError" in log
 
 
 @pytest.mark.unit

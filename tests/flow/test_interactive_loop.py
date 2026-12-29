@@ -3,7 +3,7 @@ from unittest.mock import patch
 import pytest
 
 from alt_ani_cli.args import CliOptions
-from alt_ani_cli.content import CONTENT
+from alt_ani_cli.content import CONTENT, EXCEPTIONS_PL
 from alt_ani_cli.flow import handlers
 from alt_ani_cli.flow.handlers import HANDLERS, run_interactive
 from alt_ani_cli.flow.state import BACK, FlowState, Screen
@@ -450,6 +450,35 @@ class TestSourceRetryInTheLoop:
         other = PLAYER2.online_id
         assert marked == [set(), {other}, {other, PLAYER.online_id}, {other}, {other, PLAYER3.online_id}]
         mock_exhausted.assert_not_called()
+
+
+@pytest.mark.unit
+class TestInvalidStreamUrlInTheLoop:
+    def test_another_source_plays_after_a_refused_one(self, make_engine, cli_paths, shinden, browser_open):
+        shinden.episode(PAGE_EP, episode_html([PLAYER, PLAYER2]))
+        for player in (PLAYER, PLAYER2):
+            shinden.player(player)
+        engine = make_engine(xhr_backend="api4")
+        with (
+            patch("alt_ani_cli.ui.progress.spinner", noop_spinner),
+            patch("alt_ani_cli.ui.progress.error") as mock_error,
+            patch("alt_ani_core.shinden.series.list_episodes", return_value=EpisodeListing(SERIES_REF, [PAGE_EP])),
+            patch("alt_ani_cli.ui.menus.select_episodes", return_value=[PAGE_EP]),
+            patch("alt_ani_cli.ui.menus.select_player_once", side_effect=[("pick", PLAYER), ("pick", PLAYER2)]) as mock_pick,
+            patch("alt_ani_cli.ui.menus.select_action", return_value="play") as mock_action,
+            patch(_EXTRACT, side_effect=[make_stream("--script=/tmp/x.lua"), STREAM]) as mock_extract,
+            patch("alt_ani_cli.player.mpv._find", return_value="mpv"),
+            patch("alt_ani_cli.player.runner.subprocess.Popen") as mock_popen,
+        ):
+            run_interactive(CliOptions(url="https://shinden.pl/series/1-fate"), engine, cli_paths)
+
+        mock_error.assert_called_once_with(EXCEPTIONS_PL["player"]["invalid_stream_url"])
+        assert mock_pick.call_count == mock_extract.call_count == 2
+        mock_action.assert_called_once()
+        mock_popen.assert_called_once()
+        assert mock_popen.call_args.args[0][1] == STREAM.default.url
+        browser_open.assert_not_called()
+        assert [(e.series, e.last_ep) for e in engine.history.watch_entries()] == [(SERIES_REF, PAGE_EP.number)]
 
 
 def _screen_of(prompt: str) -> str:
