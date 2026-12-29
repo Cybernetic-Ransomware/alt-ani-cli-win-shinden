@@ -14,10 +14,10 @@ from alt_ani_core.extract.common import (
     single_stream,
 )
 from alt_ani_core.messages import MESSAGES as EXCEPTIONS
+from alt_ani_core.rules.stream_url import is_stream_url
 from alt_ani_core.transport.api import EXTRACTOR_PROFILE, Transport
 
 _CONFIG_RE = re.compile(r"\s*window\.__PCr\s*=\s*'([^']*)'")
-_UNSAFE_CHARS_RE = re.compile(r"[\s\x00-\x1f\x7f-\x9f]")
 _HLS_TYPE = "application/x-mpegurl"
 
 
@@ -43,14 +43,7 @@ def _player_config(html: str) -> dict:
 
 
 def _is_hls_url(url: str) -> bool:
-    if _UNSAFE_CHARS_RE.search(url):
-        return False
-    try:
-        parts = urlsplit(url)
-        _ = parts.port  # raises ValueError for a malformed port
-    except ValueError:
-        return False
-    return parts.scheme in ("http", "https") and bool(parts.hostname) and parts.path.lower().endswith(".m3u8")
+    return is_stream_url(url) and urlsplit(url).path.lower().endswith(".m3u8")
 
 
 def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
