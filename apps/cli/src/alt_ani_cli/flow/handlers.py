@@ -23,6 +23,7 @@ from alt_ani_cli.content import (
 from alt_ani_cli.flow.state import _VIRTUAL_SCREENS, BACK, FlowState, Screen, ScreenResult, _BackSentinel
 from alt_ani_cli.paths import CliPaths
 from alt_ani_cli.player import runner as player_runner
+from alt_ani_cli.player.validation import InvalidStreamUrlError
 from alt_ani_cli.ui import menus, progress
 from alt_ani_core import diagnostics, download
 from alt_ani_core.errors import (
@@ -712,7 +713,14 @@ def handle_run_action(state: FlowState) -> ScreenResult:
         playback.print_debug(resolved.stream, variant, resolved.embed)
     else:
         playback.warn_unsupported_headers(variant, args.player_kind)
-        result = player_runner.play(variant, kind=args.player_kind, title=title, no_detach=args.no_detach)
+        try:
+            result = player_runner.play(variant, kind=args.player_kind, title=title, no_detach=args.no_detach)
+        except InvalidStreamUrlError as exc:
+            progress.error(error_text(exc))
+            if len(resolved.stream.labels) > 1:
+                state.quality = args.quality  # a cached menu choice would refuse the same variant again
+            state.resolved = None
+            return _fail_chosen_player(state, ep)
         playback.report_playback(result, args, title)
         completed = playback.playback_confirmed(result, args.no_detach)
 

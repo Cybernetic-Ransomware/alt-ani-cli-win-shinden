@@ -6,6 +6,7 @@ import pytest
 
 from alt_ani_cli.player import build_command, mpv
 from alt_ani_cli.player.mpv import build as build_mpv
+from alt_ani_cli.player.validation import InvalidStreamUrlError
 from alt_ani_cli.player.vlc import build as build_vlc
 from alt_ani_cli.player.vlc import unsupported_headers
 from alt_ani_core.config import USER_AGENT
@@ -213,6 +214,29 @@ class TestBuildVlc:
     def test_origin_is_never_sent_as_referrer(self):
         cmd = build_vlc(_stream(headers={"Origin": "https://o.example"}), title="X")
         assert not any("o.example" in arg for arg in cmd)
+
+
+@pytest.mark.unit
+class TestStreamUrlValidation:
+    @pytest.mark.parametrize("build", [build_mpv, build_vlc], ids=["mpv", "vlc"])
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "HTTPS://CDN.example:8443//a%2Fb/@x?b=2&a=1&b=1&sig=x%2Fy%3D",
+            "http://[2001:db8::1]:8080/hls/stream",
+        ],
+        ids=["signed", "ipv6-hls-without-extension"],
+    )
+    def test_valid_url_stays_untouched(self, build, url):
+        assert build(_stream(url=url, protocol=StreamProtocol.HLS), title="X")[1] == url
+
+    @pytest.mark.parametrize("url", ["--script=/tmp/x.lua", "/home/user/v.mp4", "https://cdn.example:99999/v.mp4", None])
+    @pytest.mark.parametrize(("build", "module"), [(build_mpv, "mpv"), (build_vlc, "vlc")], ids=["mpv", "vlc"])
+    def test_invalid_url_is_refused_before_anything_else(self, build, module, url, cli_paths):
+        with patch(f"alt_ani_cli.player.{module}._find", return_value="player") as find, pytest.raises(InvalidStreamUrlError):
+            build(_stream(url=url), title="X")
+        find.assert_not_called()
+        assert not cli_paths.cache_dir.exists()
 
 
 @pytest.mark.unit

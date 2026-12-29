@@ -1,4 +1,5 @@
 player:
+  invalid_stream_url: "The source returned an invalid stream URL. The player was not started."
   mpv_not_found: |-
     mpv / mpv.net not found.
     Install via:  winget install mpv.net

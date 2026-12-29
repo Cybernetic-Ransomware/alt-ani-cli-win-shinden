@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -7,7 +7,7 @@ from alt_ani_cli.content import CONTENT, EXCEPTIONS_PL
 from alt_ani_cli.flow.handlers import HANDLERS, handle_run_action
 from alt_ani_cli.flow.state import BACK, Screen
 from alt_ani_cli.player.runner import PlayResult
-from alt_ani_core.errors import DownloadFailedError, DownloadTargetError
+from alt_ani_core.errors import DownloadFailedError, DownloadTargetError, PlayerNotFoundError
 from alt_ani_core.models import EpisodeListing
 from alt_ani_core.testing import make_stream
 
@@ -294,6 +294,98 @@ class TestHandleRunActionHistoryTracking:
             assert handle_run_action(state) is Screen.EPISODE_DISPATCH
         assert state.ep_idx == 1
         assert state.resolved is None
+
+
+@pytest.mark.unit
+class TestHandleRunActionInvalidStreamUrl:
+    """The real runner and builders run; only the player lookup and the process launch are replaced."""
+
+    @pytest.fixture
+    def launched(self):
+        with (
+            patch("alt_ani_cli.player.mpv._find", return_value="mpv"),
+            patch("alt_ani_cli.player.runner.subprocess.run", return_value=MagicMock(returncode=0)) as run,
+            patch("alt_ani_cli.player.runner.subprocess.Popen") as popen,
+        ):
+            yield lambda: [call.args[0][1] for call in (*run.call_args_list, *popen.call_args_list)]
+
+    @staticmethod
+    def _state(stream, players=(PLAYER, PLAYER2), **fields):
+        state = _play_state(**fields)
+        state.players = list(players)
+        state.targets = [EP1, EP2]
+        state.resolved = resolved_for(PLAYER, stream, EMBED)
+        return state
+
+    @pytest.mark.parametrize("no_detach", [True, False], ids=["attached", "detached"])
+    @pytest.mark.parametrize(
+        ("players", "screen"),
+        [((PLAYER, PLAYER2), Screen.PLAYER_PICK), ((PLAYER,), Screen.SOURCES_EXHAUSTED)],
+        ids=["another-source-left", "last-source"],
+    )
+    def test_source_fails_without_counting_as_watched(self, launched, browser_open, players, screen, no_detach):
+        state = self._state(make_stream("--script=/tmp/x.lua"), players, no_detach=no_detach)
+        with (
+            patch("alt_ani_cli.ui.progress.error") as mock_error,
+            patch("alt_ani_cli.flow.handlers.playback.report_playback") as mock_report,
+            patch("alt_ani_cli.flow.handlers.playback.playback_confirmed") as mock_confirmed,
+            patch(_DOWNLOAD_RUN) as mock_download,
+        ):
+            assert handle_run_action(state) is screen
+        mock_error.assert_called_once_with(EXCEPTIONS_PL["player"]["invalid_stream_url"])
+        assert launched() == []
+        for unused in (mock_report, mock_confirmed, mock_download, browser_open):
+            unused.assert_not_called()
+        assert (state.resolved, state.ep_idx) == (None, 0)
+        assert (state.failed_ids, state.expired_ids, state.completed_eps) == ({PLAYER.online_id}, set(), set())
+        assert state.session.resolve_calls == []
+        assert state.engine.history.watch_calls == []
+
+    @pytest.mark.parametrize(
+        ("quality", "screen", "started"),
+        [
+            ("480p", Screen.PLAYER_PICK, []),
+            ("1080p", Screen.EPISODE_DISPATCH, ["https://cdn.example.com/1080.mp4"]),
+        ],
+    )
+    def test_only_the_chosen_variant_is_checked(self, launched, quality, screen, started):
+        good = "https://cdn.example.com/1080.mp4"
+        state = self._state(make_stream(good, qualities={"480p": "/480.mp4", "1080p": good}))
+        state.quality = quality
+        assert handle_run_action(state) is screen
+        assert launched() == started
+
+    def test_invalid_default_does_not_block_a_valid_choice(self, launched):
+        state = self._state(
+            make_stream("/1080.mp4", qualities={"480p": "https://cdn.example.com/480.mp4", "1080p": "/1080.mp4"})
+        )
+        state.quality = "480p"
+        assert handle_run_action(state) is Screen.EPISODE_DISPATCH
+        assert launched() == ["https://cdn.example.com/480.mp4"]
+
+    @pytest.mark.parametrize(
+        ("qualities", "option", "kept"),
+        [
+            ({"1080p": "/1080.mp4", "480p": "/480.mp4"}, None, None),
+            ({"1080p": "/1080.mp4", "480p": "/480.mp4"}, "1080p", "1080p"),
+            ({"1080p": "/1080.mp4"}, None, "1080p"),
+        ],
+        ids=["menu-choice", "quality-option", "no-other-quality"],
+    )
+    def test_refusal_forgets_only_a_menu_choice_with_alternatives(self, launched, qualities, option, kept):
+        state = self._state(make_stream("/1080.mp4", qualities=qualities), quality=option)
+        state.quality = "1080p"
+        assert handle_run_action(state) is Screen.PLAYER_PICK
+        assert state.quality == kept
+
+    def test_missing_player_program_is_not_a_source_failure(self):
+        state = self._state(STREAM)
+        with (
+            patch("alt_ani_cli.player.mpv._find", side_effect=PlayerNotFoundError("missing")),
+            pytest.raises(PlayerNotFoundError),
+        ):
+            handle_run_action(state)
+        assert state.failed_ids == set()
 
 
 @pytest.mark.unit

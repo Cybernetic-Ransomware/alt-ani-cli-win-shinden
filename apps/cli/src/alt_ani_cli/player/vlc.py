@@ -5,6 +5,7 @@ from collections.abc import Mapping
 
 from alt_ani_cli.content import EXCEPTIONS
 from alt_ani_cli.player.headers import get_header
+from alt_ani_cli.player.validation import require_player_url
 from alt_ani_core.config import USER_AGENT
 from alt_ani_core.errors import PlayerNotFoundError
 from alt_ani_core.models import StreamVariant
@@ -18,6 +19,7 @@ def unsupported_headers(headers: Mapping[str, str]) -> list[str]:
 
 
 def build(stream: StreamVariant, *, title: str) -> list[str]:
+    require_player_url(stream.url)
     path = _find()
     referer = get_header(stream.headers, "Referer")
     cmd = [

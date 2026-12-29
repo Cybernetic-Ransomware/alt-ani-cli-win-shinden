@@ -19,9 +19,9 @@ CONTENT = load_content(file_name="ui_content_pl-pl.yaml")
 EXCEPTIONS = {**MESSAGES, **load_content(file_name="exceptions_content_en-us.yaml")}
 EXCEPTIONS_PL = load_content(file_name="exceptions_content_pl-pl.yaml")
 
-# engine errors the CLI has always shown in Polish; every other one keeps the engine's technical text
+# errors the CLI shows in Polish; every other one keeps its technical text
 _LOCALIZED_SECTIONS = frozenset({"download"})
-_LOCALIZED_CODES = frozenset({"series.age_gate"})
+_LOCALIZED_CODES = frozenset({"series.age_gate", "player.invalid_stream_url"})
 
 
 def error_text(exc: ShindenError) -> str:

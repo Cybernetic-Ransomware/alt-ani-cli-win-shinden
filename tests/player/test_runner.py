@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from alt_ani_cli.player.runner import play
+from alt_ani_cli.player.validation import InvalidStreamUrlError
 from alt_ani_core.models import StreamProtocol, StreamVariant
 
 
@@ -53,3 +54,32 @@ class TestPlay:
         run.assert_not_called()
         mock_popen.return_value.wait.assert_not_called()
         mock_popen.return_value.communicate.assert_not_called()
+
+
+@pytest.mark.unit
+class TestPlayThroughTheRealBuilders:
+    @pytest.fixture
+    def processes(self):
+        with (
+            patch("alt_ani_cli.player.mpv._find", return_value="mpv"),
+            patch("alt_ani_cli.player.vlc._find", return_value="vlc"),
+            patch("alt_ani_cli.player.runner.subprocess.run", return_value=MagicMock(returncode=0)) as run,
+            patch("alt_ani_cli.player.runner.subprocess.Popen") as popen,
+        ):
+            yield SimpleNamespace(run=run, popen=popen)
+
+    @pytest.mark.parametrize("no_detach", [True, False], ids=["attached", "detached"])
+    @pytest.mark.parametrize("kind", ["mpv", "vlc"])
+    def test_invalid_url_starts_no_process(self, processes, kind, no_detach):
+        stream = StreamVariant(url="--script=/tmp/x.lua", protocol=StreamProtocol.HLS)
+        with pytest.raises(InvalidStreamUrlError):
+            play(stream, kind=kind, title="X", no_detach=no_detach)
+        processes.run.assert_not_called()
+        processes.popen.assert_not_called()
+
+    @pytest.mark.parametrize(("kind", "no_detach"), [("mpv", False), ("vlc", True)])
+    def test_valid_url_is_the_first_argument(self, processes, kind, no_detach):
+        play(_stream(), kind=kind, title="X", no_detach=no_detach)
+        started, idle = (processes.run, processes.popen) if no_detach else (processes.popen, processes.run)
+        assert started.call_args.args[0][:2] == [kind, _stream().url]
+        idle.assert_not_called()

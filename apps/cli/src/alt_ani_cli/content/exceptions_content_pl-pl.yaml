@@ -81,6 +81,7 @@ ytdlp:
   no_url: "Brak URL wideo w wynikach yt-dlp dla {embed_url}"
 
 player:
+  invalid_stream_url: "Źródło zwróciło nieprawidłowy URL strumienia. Odtwarzacz nie został uruchomiony."
   mpv_not_found: |-
     mpv / mpv.net nie znaleziony.
     Zainstaluj przez:  winget install mpv.net

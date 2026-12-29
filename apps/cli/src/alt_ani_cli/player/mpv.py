@@ -6,6 +6,7 @@ from pathlib import Path
 from alt_ani_cli import paths
 from alt_ani_cli.content import EXCEPTIONS_PL
 from alt_ani_cli.player.headers import get_header
+from alt_ani_cli.player.validation import require_player_url
 from alt_ani_core.config import USER_AGENT
 from alt_ani_core.errors import PlayerNotFoundError
 from alt_ani_core.models import StreamProtocol, StreamVariant
@@ -43,6 +44,7 @@ def _escape_header_value(value: str) -> str:
 
 
 def build(stream: StreamVariant, *, title: str, no_detach: bool = False) -> list[str]:
+    require_player_url(stream.url)
     path = _find(no_detach=no_detach)
     cmd = [
         path,
