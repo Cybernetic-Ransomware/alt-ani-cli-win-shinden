@@ -715,6 +715,11 @@ class TestWholeMpd:
 
     def test_copy_without_codecs_does_not_bring_back_a_sound_only_document(self):
         _no_stream({**_dash(), "formats": [_DASH_AUDIO]})
+        _no_stream({**_dash(format_note="DASH audio"), "formats": [_DASH_AUDIO]})
+
+    def test_picture_named_only_by_the_parser_note_is_enough(self):
+        video = _dash(format_note="DASH video, dvh1.08.07")
+        assert _resolve_info({"formats": [_DASH_AUDIO, video]}).default.url == _MPD
 
     def test_muxed_representation_survives_a_silent_one_in_the_same_document(self):
         muxed = _dash(height=360, vcodec="avc1", acodec="mp4a")

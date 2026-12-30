@@ -1632,6 +1632,19 @@ class TestTracksParsedByTheRealYtdlp:
         assert (thumbnails["url"], thumbnails["vcodec"], thumbnails["acodec"]) == (_MANIFEST_URL, "none", "none")
         assert [(v.label, v.url, v.protocol) for v in stream.variants] == [("720p", _MANIFEST_URL, StreamProtocol.DASH)]
 
+    @pytest.mark.parametrize("image", [None, "jpeg", "avif"])
+    @pytest.mark.parametrize("sound", ["mp4a.40.2", ""], ids=["known-sound", "unknown-sound"])
+    def test_dash_picture_without_codecs_and_height_is_kept(self, parse, sound, image):
+        tracks = [("audio", "a", sound), ("video", "v", ""), *([_DASH_THUMBNAILS] if image else [])]
+        manifest = _mpd(*tracks).replace(b" height='720'", b' width="1280" frameRate="24"')
+        info, stream = parse(manifest.replace(b"image/jpeg", f"image/{image}".encode()))
+        (picture,) = [fmt for fmt in info["formats"] if fmt.get("width")]
+        assert (picture.get("height"), picture.get("vcodec"), picture.get("acodec")) == (None, None, None)
+        assert sum(fmt["protocol"] == "mhtml" for fmt in info["formats"]) == bool(image)
+        assert [(v.label, v.url, v.protocol, v.container) for v in stream.variants] == [
+            ("", _MANIFEST_URL, StreamProtocol.DASH, None)
+        ]
+
     @pytest.mark.parametrize(
         ("manifest", "urls"),
         [
@@ -1639,8 +1652,9 @@ class TestTracksParsedByTheRealYtdlp:
             (_mpd(_DASH_PICTURE), {_MANIFEST_URL}),
             (_mpd(_DASH_SOUND), {_MANIFEST_URL}),
             (_mpd(_DASH_PICTURE, _DASH_THUMBNAILS), {_MANIFEST_URL}),
+            (_mpd(_DASH_SOUND, _DASH_THUMBNAILS), {_MANIFEST_URL}),
         ],
-        ids=["separate-files", "no-sound", "sound-only", "no-sound-with-thumbnails"],
+        ids=["separate-files", "no-sound", "sound-only", "no-sound-with-thumbnails", "sound-only-with-thumbnails"],
     )
     def test_dash_without_picture_and_sound_under_one_address_is_no_stream(self, parse, manifest, urls):
         info, failure = parse(manifest)

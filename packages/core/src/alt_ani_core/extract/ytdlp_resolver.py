@@ -120,7 +120,12 @@ def _is_picture_in_mpd(fmt: dict) -> bool:
     """yt-dlp gives segmented DASH tracks the URL of their MPD, where the player finds the other tracks too."""
     is_mpd = fmt.get("protocol") == "http_dash_segments" and _url_of(fmt) == fmt.get("manifest_url")
     # a copy that tells nothing about a picture may repeat a sound-only MPD
-    has_picture = fmt.get("vcodec") or fmt.get("acodec") == "none" or fmt.get("height")
+    has_picture = (
+        fmt.get("vcodec")
+        or fmt.get("acodec") == "none"
+        or fmt.get("height")
+        or str(fmt.get("format_note") or "").startswith("DASH video")
+    )
     return is_mpd and fmt.get("vcodec") != "none" and bool(has_picture)
 
 
