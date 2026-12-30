@@ -1540,6 +1540,7 @@ _MEDIA_PLAYLIST = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n1.ts\n#EXT-X-E
 _HLS_SOUND = '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="snd",NAME="pl",DEFAULT=YES,URI="audio.m3u8"\n'
 _DASH_SOUND = ("audio", "a", "mp4a.40.2")
 _DASH_PICTURE = ("video", "v", "avc1.64001f")
+_DASH_THUMBNAILS = ("image", "t", "")
 
 
 def _hls_master(*playlists: tuple[int, bool]) -> bytes:
@@ -1554,7 +1555,7 @@ def _hls_master(*playlists: tuple[int, bool]) -> bytes:
 def _mpd(*tracks: tuple[str, str, str], segmented: bool = True) -> bytes:
     template = '<SegmentTemplate media="$RepresentationID$-$Number$.m4s" startNumber="1" duration="4" timescale="1"/>'
     sets = [
-        f'<AdaptationSet mimeType="{kind}/mp4">{template if segmented else ""}'
+        f'<AdaptationSet mimeType="{kind}/{"jpeg" if kind == "image" else "mp4"}">{template if segmented else ""}'
         f'<Representation id="{name}" bandwidth="1000" codecs="{codecs}"{" height='720'" if kind == "video" else ""}>'
         f"{'' if segmented else f'<BaseURL>{_MANIFEST_DIR}/{name}.mp4</BaseURL>'}</Representation></AdaptationSet>"
         for kind, name, codecs in tracks
@@ -1624,14 +1625,22 @@ class TestTracksParsedByTheRealYtdlp:
             ("720p", _MANIFEST_URL, StreamProtocol.DASH, None)
         ]
 
+    @pytest.mark.parametrize("codecs", [("mp4a.40.2", "avc1.64001f"), ("", "")], ids=["known-codecs", "unknown-codecs"])
+    def test_dash_thumbnails_do_not_disqualify_the_film(self, parse, codecs):
+        info, stream = parse(_mpd(("audio", "a", codecs[0]), ("video", "v", codecs[1]), _DASH_THUMBNAILS))
+        (thumbnails,) = [fmt for fmt in info["formats"] if fmt["protocol"] == "mhtml"]
+        assert (thumbnails["url"], thumbnails["vcodec"], thumbnails["acodec"]) == (_MANIFEST_URL, "none", "none")
+        assert [(v.label, v.url, v.protocol) for v in stream.variants] == [("720p", _MANIFEST_URL, StreamProtocol.DASH)]
+
     @pytest.mark.parametrize(
         ("manifest", "urls"),
         [
             (_mpd(_DASH_SOUND, _DASH_PICTURE, segmented=False), {f"{_MANIFEST_DIR}/a.mp4", f"{_MANIFEST_DIR}/v.mp4"}),
             (_mpd(_DASH_PICTURE), {_MANIFEST_URL}),
             (_mpd(_DASH_SOUND), {_MANIFEST_URL}),
+            (_mpd(_DASH_PICTURE, _DASH_THUMBNAILS), {_MANIFEST_URL}),
         ],
-        ids=["separate-files", "no-sound", "sound-only"],
+        ids=["separate-files", "no-sound", "sound-only", "no-sound-with-thumbnails"],
     )
     def test_dash_without_picture_and_sound_under_one_address_is_no_stream(self, parse, manifest, urls):
         info, failure = parse(manifest)

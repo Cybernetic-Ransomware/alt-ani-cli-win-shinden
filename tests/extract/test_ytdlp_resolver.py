@@ -642,6 +642,13 @@ class TestIsolatedHlsTracks:
         stream = _resolve_info({"formats": [_HLS_SOUND, film, _HLS_SILENT]})
         assert _labelled(stream) == {"360p": film["url"]}
 
+    @pytest.mark.parametrize("codecs", [{}, {"vcodec": "avc1", "acodec": "mp4a"}], ids=["unknown", "stated"])
+    def test_master_is_never_offered_as_a_quality_of_its_split_playlists(self, codecs):
+        master = {"manifest_url": _MASTER, "protocol": "m3u8_native", "height": 1080, **codecs}
+        film = _hls("360", height=360, vcodec="avc1", acodec="mp4a")
+        _no_stream({"formats": [_HLS_SILENT, _HLS_SOUND, master]})
+        assert _labelled(_resolve_info({"formats": [_HLS_SILENT, _HLS_SOUND, film, master]})) == {"360p": film["url"]}
+
 
 _MPD = "https://cdn.example/manifest?sig=1"
 
@@ -652,6 +659,7 @@ def _dash(**fields) -> dict:
 
 _DASH_VIDEO = _dash(height=1080, vcodec="avc1", acodec="none")
 _DASH_AUDIO = _dash(ext="m4a", height=None, vcodec="none", acodec="mp4a")
+_DASH_THUMBNAILS = _dash(protocol="mhtml", ext="mhtml", vcodec="none", acodec="none")
 
 
 @pytest.mark.unit
@@ -711,6 +719,39 @@ class TestWholeMpd:
     def test_muxed_representation_survives_a_silent_one_in_the_same_document(self):
         muxed = _dash(height=360, vcodec="avc1", acodec="mp4a")
         assert _labelled(_resolve_info({"formats": [muxed, _DASH_VIDEO]})) == {"360p": _MPD}
+
+    def test_manifest_url_stands_in_for_a_muxed_representation_next_to_a_silent_one(self):
+        muxed = _dash(url=None, height=360, vcodec="avc1", acodec="mp4a")
+        assert _labelled(_resolve_info({"formats": [muxed, _DASH_VIDEO]})) == {"360p": _MPD}
+
+    @pytest.mark.parametrize("own", [True, False], ids=["listed", "top-level-only"])
+    def test_muxed_top_level_qualifies_like_a_listed_format(self, own):
+        muxed = _dash(height=360, vcodec="avc1", acodec="mp4a")
+        info = {**muxed, "http_headers": {"X-Marker": "mpd"}, "formats": [*([muxed] if own else []), _DASH_VIDEO]}
+        stream = _resolve_info(info)
+        assert [(v.label, v.url) for v in stream.variants] == [("360p" if own else "", _MPD)]
+        assert stream.default.headers["X-Marker"] == "mpd"
+
+    def test_merged_codecs_do_not_vouch_for_a_silent_document(self):
+        merged = _dash(height=1080, vcodec="avc1", acodec="mp4a", requested_formats=[_DASH_VIDEO, _AUDIO_TRACK])
+        _no_stream({**merged, "formats": [_DASH_VIDEO, _AUDIO_TRACK]})
+
+    def test_manifest_url_stands_in_for_a_document_with_sound_in_its_own_file(self):
+        video = {**_DASH_VIDEO, "url": None}
+        assert _labelled(_resolve_info({"formats": [{**_DASH_AUDIO, "url": _url("a")}, video]})) == {"1080p": _MPD}
+
+    def test_thumbnails_do_not_disqualify_a_picture_with_unknown_codecs(self):
+        stream = _resolve_info({**_dash(height=720), "formats": [_DASH_THUMBNAILS, _dash(ext="m4a"), _dash(height=720)]})
+        assert _labelled(stream) == {"720p": _MPD}
+
+    @pytest.mark.parametrize("track", [None, _DASH_VIDEO, _DASH_AUDIO], ids=["alone", "silent-picture", "sound"])
+    def test_thumbnails_do_not_make_a_document_complete(self, track):
+        formats = [_DASH_THUMBNAILS, *([track] if track else [])]
+        _no_stream({"formats": formats})
+        _no_stream({**_dash(), "formats": formats})
+
+    def test_copy_of_thumbnails_outside_dash_is_still_dropped(self):
+        _no_stream({"formats": [_STORYBOARD, _mp4(_STORYBOARD["url"], 720)]})
 
 
 _NO_FORMATS = "No video formats found!"

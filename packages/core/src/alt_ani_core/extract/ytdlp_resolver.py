@@ -112,25 +112,50 @@ def _is_single_track(fmt: dict) -> bool:
     return fmt.get("vcodec") == "none" or fmt.get("acodec") == "none"
 
 
-def _whole_mpds(entries: list[dict]) -> set[str]:
-    """yt-dlp gives segmented DASH tracks the URL of their MPD, where the player finds both picture and sound."""
-    with_sound = [
-        fmt.get("manifest_url") for fmt in entries if fmt.get("vcodec") == "none" and fmt.get("acodec") not in (None, "none")
-    ]
-    return {
-        url
-        for fmt in entries
-        if (url := _url_of(fmt)) and url == fmt.get("manifest_url") and url in with_sound
-        if fmt.get("protocol") == "http_dash_segments" and fmt.get("vcodec") != "none"
-        # a copy that tells nothing about a picture may repeat a sound-only MPD
-        if fmt.get("vcodec") or fmt.get("acodec") == "none" or fmt.get("height")
-    }
+def _is_storyboard(fmt: dict) -> bool:
+    return fmt.get("vcodec") == fmt.get("acodec") == "none"
+
+
+def _is_picture_in_mpd(fmt: dict) -> bool:
+    """yt-dlp gives segmented DASH tracks the URL of their MPD, where the player finds the other tracks too."""
+    is_mpd = fmt.get("protocol") == "http_dash_segments" and _url_of(fmt) == fmt.get("manifest_url")
+    # a copy that tells nothing about a picture may repeat a sound-only MPD
+    has_picture = fmt.get("vcodec") or fmt.get("acodec") == "none" or fmt.get("height")
+    return is_mpd and fmt.get("vcodec") != "none" and bool(has_picture)
 
 
 def _is_muxed_in_manifest(fmt: dict) -> bool:
     """A manifest URL is shared by its formats, so a single track next to this one does not disqualify it."""
     is_muxed = all(fmt.get(codec) not in (None, "none") for codec in ("vcodec", "acodec"))
-    return is_muxed and _url_of(fmt) == fmt.get("manifest_url")
+    # codecs next to requested_formats describe the merged result, not this URL
+    return is_muxed and not fmt.get("requested_formats") and _url_of(fmt) == fmt.get("manifest_url")
+
+
+def _complete_formats(info: dict) -> list[dict]:
+    """The player gets a single URL, so a format counts only when nothing says that URL lacks picture or sound."""
+    candidates = [info, *(info.get("formats") or [])]
+    entries = [*candidates, *(info.get("requested_formats") or [])]
+    mpds = {_url_of(fmt) for fmt in entries if _is_picture_in_mpd(fmt)}
+    sound = [fmt for fmt in entries if fmt.get("vcodec") == "none" and fmt.get("acodec") not in (None, "none")]
+    whole_mpds = {url for url in mpds if any(fmt.get("manifest_url") == url for fmt in sound)}
+    tracks = [
+        fmt for fmt in entries if _is_single_track(fmt) and _url_of(fmt) not in (mpds if _is_storyboard(fmt) else whole_mpds)
+    ]
+    # compared by URL, because a copy of a track may lack codecs or carry those of the merged result
+    track_urls = {_url_of(fmt) for fmt in tracks}
+    masters = [fmt.get("manifest_url") for fmt in tracks if _url_of(fmt) != fmt.get("manifest_url")]
+
+    def is_complete(fmt: dict) -> bool:
+        url = _url_of(fmt)
+        if fmt.get("vcodec") == "none":
+            return False
+        if url in whole_mpds:
+            return True
+        if fmt.get("url") in (None, "") and url in masters:
+            return False
+        return url not in track_urls or _is_muxed_in_manifest(fmt)
+
+    return [fmt for fmt in candidates if is_complete(fmt)]
 
 
 def _headers(own: dict | None, referer: str) -> dict[str, str]:
@@ -177,23 +202,9 @@ def resolve(embed_url: str, referer: str, options: ExtractOptions | None = None)
         raise ExtractError(EXCEPTIONS["ytdlp"]["no_info"].format(embed_url=repr(embed_url)), CATEGORY_NO_STREAM_URL)
 
     html_urls = {_url_of(fmt) for fmt in (info, *(info.get("formats") or [])) if _is_html(fmt)}
-    entries = [info, *(info.get("formats") or []), *(info.get("requested_formats") or [])]
-    whole_mpds = _whole_mpds(entries)
-    tracks = [fmt for fmt in entries if _is_single_track(fmt) and _url_of(fmt) not in whole_mpds]
-    # compared by URL, because a copy of a track may lack codecs or carry those of the merged result
-    track_urls = {_url_of(fmt) for fmt in tracks}
-    formats = [
-        fmt
-        for fmt in info.get("formats") or []
-        if _is_playable(fmt, html_urls)
-        and fmt.get("vcodec") != "none"
-        and (_url_of(fmt) not in track_urls or _is_muxed_in_manifest(fmt))
-    ]
-    top_url = _url_of(info)
-    is_master_of_tracks = info.get("url") in (None, "") and any(fmt.get("manifest_url") == top_url for fmt in tracks)
-    top_level_ok = (
-        _is_playable(info, html_urls) and info.get("vcodec") != "none" and top_url not in track_urls and not is_master_of_tracks
-    )
+    usable = [fmt for fmt in _complete_formats(info) if _is_playable(fmt, html_urls)]
+    top_level_ok = any(fmt is info for fmt in usable)
+    formats = [fmt for fmt in usable if fmt is not info]
     # yt-dlp copies its best pick to the top level, so headers next to a rejected URL belong to that URL only
     shared_headers = info.get("http_headers") if top_level_ok or _reported_address(info) in (None, "") else None
 
