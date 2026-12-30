@@ -1,6 +1,7 @@
 """resolve_embed: player_load wait contract, XHR error classification and the fallback policy."""
 
 import json
+import traceback
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
@@ -344,6 +345,12 @@ class TestPlayerShowIframe:
             ("https://example.com/embed", "https://example.com/embed"),
             ("http://example.com/embed", "http://example.com/embed"),
             ("//example.com/embed", "https://example.com/embed"),
+            ("//example.com:8443/embed", "https://example.com:8443/embed"),
+            (
+                "HTTPS://Example.com:443/@u/A%2Fb?x=2&amp;x=1&amp;bare&amp;m=a@b#f",
+                "HTTPS://Example.com:443/@u/A%2Fb?x=2&x=1&bare&m=a@b#f",
+            ),
+            ("https://[2001:db8::1]:8443/embed", "https://[2001:db8::1]:8443/embed"),
         ],
     )
     def test_absolute_web_src_is_accepted(self, src, expected):
@@ -360,6 +367,19 @@ class TestPlayerShowIframe:
             "http://[::1/embed",
             "//[bad/embed",
             "ftp://example.com/x",
+            "https://user:pass@example.com/x",
+            "//user@example.com/x",
+            "https://@example.com/x",
+            "https://example.com&amp;sig=x/e",
+            "https://example.com\\x/e",
+            "https://user%40example.com/e",
+            "https://example.com:/e",
+            "https://example.com:0/e",
+            "https://example.com:port/e",
+            "https://example.com:65536/e",
+            " https://example.com/e",
+            "https://example.com/e&#10;",
+            "https://exam&#9;ple.com/e",
         ],
     )
     def test_malformed_src_is_unexpected(self, src):
@@ -367,11 +387,15 @@ class TestPlayerShowIframe:
             _resolve(_client(_resp(text="5"), _resp(text=f'<iframe src="{src}"></iframe>')))
         err = exc_info.value
         assert (err.stage, err.category, err.reason) == ("player_show", "no_stream_url", "unexpected_iframe_src")
+        assert (err.http_status, err.backend) == (200, BACKEND_API4)
         assert xhr_outcome(err) is XhrOutcome.NEXT_PLAYER
 
     @pytest.mark.parametrize(
         "src",
         [
+            "https://SECRETPATH:SECRETPATH@example.com/SECRETPATH",
+            "https://example.com&amp;sig=SECRETPATH/e",
+            "https://example.com:SECRETPATH/e",
             "javascript:SECRETPATH/x",
             "https:///embed?token=SECRETPATH",
             "httpx://example.com/embed#SECRETPATH",
@@ -392,7 +416,8 @@ class TestPlayerShowIframe:
         assert len(failed) == 1
         ConsoleEvents().emit(failed[0])
         assert "SECRETPATH" not in repr(sink.events)
-        assert "SECRETPATH" not in str(err)
+        assert "SECRETPATH" not in str(err) + repr(err) + repr(err.args) + "".join(traceback.format_exception(err))
+        assert (err.__cause__, err.__context__) == (None, None)
         assert "SECRETPATH" not in stop_message(err)
         assert "SECRETPATH" not in repr(diag_events)
         assert "SECRETPATH" not in capsys.readouterr().out

@@ -71,6 +71,20 @@ class TestHostOfUrl:
     def test_falls_back_to_unknown_host_when_hostname_missing(self):
         assert diagnostics.host_of_url("/relative/path") == "unknown-host"
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://player.example&sig=MARK/e",
+            "https://player.example\\MARK/e",
+            "https://MARK%40player.example/e",
+            "https://player.example:MARK/e",
+            "https://[::1%25x&sig=MARK]/e",
+            "https://[::1/MARK",
+        ],
+    )
+    def test_a_damaged_host_is_never_shown(self, url):
+        assert diagnostics.host_of_url(url) == "unknown-host"
+
 
 @pytest.mark.unit
 class TestSafeValue:

@@ -9,8 +9,16 @@ from yt_dlp.networking import Response
 from yt_dlp.networking.exceptions import HTTPError
 
 from alt_ani_core import diagnostics, extract
-from alt_ani_core.config import ExtractOptions
-from alt_ani_core.errors import AntiBotError, NoStreamError, ShindenXhrError, SourcesExhaustedError
+from alt_ani_core.cancel import CancelToken
+from alt_ani_core.config import AccessConfig, ExtractOptions
+from alt_ani_core.errors import (
+    AntiBotError,
+    NoStreamError,
+    OperationCancelled,
+    ShindenXhrError,
+    SourcesExhaustedError,
+    StaleSessionError,
+)
 from alt_ani_core.events import (
     EmbedResolved,
     ExtractorFallback,
@@ -25,6 +33,8 @@ from alt_ani_core.extract.common import ExtractError
 from alt_ani_core.models import EmbedURL, ExtractionFailure, FallbackPolicy, PlayerEntry, ResolvedStream
 from alt_ani_core.rules.health import HostState, Signal
 from alt_ani_core.testing import FakeResponse, make_stream
+
+from .support import embed_host, embed_url, iframe, is_show, online_id_of, page_requests, xhr_calls
 
 SINGLE = FallbackPolicy.SINGLE
 WALK = FallbackPolicy.WALK
@@ -915,7 +925,7 @@ class TestRedaction:
     def test_embed_secrets_stay_out_of_events_and_the_log_on_failure_and_success(
         self, opened, transport, embed_seam, sink, tmp_path, monkeypatch
     ):
-        tail = "SECRET:SECRET@{host}:8443/e/SECRET?sig=SECRET&SECRET#SECRET"
+        tail = "{host}:8443/e/SECRET?sig=SECRET&SECRET#SECRET"
         embed_a, embed_b = (
             EmbedURL(url="https://" + tail.format(host=host), referer="https://shinden.pl/")
             for host in ("www.hosta.example", "hostb.example")
@@ -942,7 +952,7 @@ class TestRedaction:
         written = log.read_text(encoding="utf-8")
         assert "host=hosta.example ok=False" in written and "host=hostb.example ok=True" in written
         shown = (written + repr(sink.events)).lower()
-        assert "secret" not in shown and "8443" not in shown
+        assert [s for s in ("secret", "hosta.example:8443", "hostb.example:8443") if s in shown] == []
 
     def test_refreshed_embed_is_reported_by_its_own_host(self, session, embed_seam, extract_seam, sink):
         stale = EmbedURL(url="https://hosta.example/e/STALE_SECRET?STALE_SECRET", referer="https://shinden.pl/")
@@ -993,6 +1003,112 @@ class TestRedaction:
         assert sink.of(ExtractorFallback) == [
             ExtractorFallback(kind="extractor_fallback", host="vidawra.cc", redacted_text="HTTP 403")
         ]
+
+
+_REFUSED_SRC = {
+    "login": "https://SECRET:SECRET@hosta.example:8443/SECRET?SECRET#SECRET",
+    "parameter-in-host": "https://hosta.example&amp;sig=SECRET/e",
+    "bad-port": "https://hosta.example:SECRET/e",
+    "broken-ipv6": "https://[::1/SECRET",
+}
+
+
+@pytest.mark.unit
+class TestRefusedIframe:
+    """The iframe is parsed for real: only HTTP and the extractor are replaced."""
+
+    @pytest.fixture(params=_REFUSED_SRC.values(), ids=_REFUSED_SRC.keys())
+    def refused(self, request):
+        return f'<iframe src="{request.param}"></iframe>'
+
+    @pytest.fixture
+    def show(self, opened, transport):
+        engine, session = opened()
+        bodies: dict[str, str] = {}
+        transport.route(is_show, lambda request: bodies.get(online_id_of(request.url)) or iframe(request))
+        return engine, session, bodies
+
+    def test_single_fails_without_touching_cache_health_or_the_extractor(
+        self, show, refused, extract_seam, transport, sink, tmp_path
+    ):
+        engine, session, bodies = show
+        a = session.sources[0]
+        bodies[a.online_id] = refused
+        log = diagnostics.configure(tmp_path / "diag")
+
+        with pytest.raises(SourcesExhaustedError) as exc_info:
+            session.resolve(a)
+
+        assert [(x.source, x.host, x.error) for x in exc_info.value.attempts] == [(a, None, "ShindenXhrError")]
+        assert xhr_calls(transport) == [(a.online_id, "player_load"), (a.online_id, "player_show")]
+        assert page_requests(transport) == 1
+        extract_seam.assert_not_called()
+        assert session.known_sources == {}
+        assert (engine.health._hosts, engine.health._labels) == ({}, {})
+        assert sink.of(EmbedResolved) == [] and len(sink.of(SourceAttemptFailed)) == 1
+        written = log.read_text(encoding="utf-8")
+        assert "reason=unexpected_iframe_src" in written and "xhr_outcome=next_player" in written
+        shown = written + repr(sink.events) + "".join(traceback.format_exception(exc_info.value))
+        assert "SECRET" not in shown + repr(exc_info.value) + repr(exc_info.value.attempts)
+
+    def test_walk_goes_on_to_the_next_source(self, show, refused, extract_seam, sink):
+        engine, session, bodies = show
+        a, b = session.sources[:2]
+        bodies[a.online_id] = refused
+
+        resolved = session.resolve(a, candidates=[a, b], policy=WALK)
+
+        assert (resolved.source, resolved.embed.url) == (b, embed_url(b.online_id))
+        assert [c.args[0] for c in extract_seam.call_args_list] == [embed_url(b.online_id)]
+        assert sink.of(EmbedResolved) == [EmbedResolved(redacted_url=embed_host(b.online_id))]
+        assert set(session.known_sources) == {b.online_id}
+        assert set(engine.health._hosts) == {embed_host(b.online_id)}
+
+    def test_probe_learns_only_the_valid_source(self, show, refused):
+        _engine, session, bodies = show
+        a, b = session.sources[:2]
+        bodies[a.online_id] = refused
+        assert session.probe_hosts([a, b]) is None
+        assert set(session.known_sources) == {b.online_id}
+
+    def test_refused_refresh_of_a_cached_embed_is_not_extracted(self, show, refused, extract_seam, sink):
+        engine, session, bodies = show
+        a = session.sources[0]
+        assert session.probe_hosts([a]) is None
+        bodies[a.online_id] = refused
+        extract_seam.side_effect = NoStreamError("stale")
+
+        with pytest.raises(SourcesExhaustedError):
+            session.resolve(a)
+
+        assert [c.args[0] for c in extract_seam.call_args_list] == [embed_url(a.online_id)]
+        assert sink.of(EmbedResolved) == [EmbedResolved(redacted_url=embed_host(a.online_id))]
+        assert session.known_sources[a.online_id].embed_url == embed_url(a.online_id)
+        assert engine.health._hosts == {}
+        assert "SECRET" not in repr(sink.events)
+
+    @pytest.mark.parametrize("interrupt", ["cancelled", "stale"])
+    def test_interrupted_operation_records_no_refusal(self, show, refused, extract_seam, transport, diag, sink, interrupt):
+        engine, session, bodies = show
+        a, b = session.sources[:2]
+        cancel = CancelToken()
+
+        def _show(_request):
+            if interrupt == "cancelled":
+                cancel.cancel()
+            else:
+                engine.set_access(AccessConfig())
+            return refused
+
+        transport.route(is_show, _show)
+
+        with pytest.raises(OperationCancelled if interrupt == "cancelled" else StaleSessionError):
+            session.resolve(a, candidates=[a, b], policy=WALK, cancel=cancel)
+
+        assert xhr_calls(transport) == [(a.online_id, "player_load"), (a.online_id, "player_show")]
+        extract_seam.assert_not_called()
+        diag.resolve_result.assert_not_called()
+        assert sink.of(SourceAttemptFailed) == []
 
 
 @pytest.mark.unit

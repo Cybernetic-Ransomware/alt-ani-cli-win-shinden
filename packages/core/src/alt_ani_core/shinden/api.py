@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import NoReturn
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 from alt_ani_core import diagnostics
 from alt_ani_core.cancel import NEVER, CancelToken
@@ -20,6 +20,7 @@ from alt_ani_core.dom import parse as parse_html
 from alt_ani_core.errors import ShindenError, ShindenXhrError
 from alt_ani_core.messages import MESSAGES as EXCEPTIONS
 from alt_ani_core.models import EmbedURL
+from alt_ani_core.rules.embed_url import embed_host
 from alt_ani_core.rules.failure import CATEGORY_NO_STREAM_URL, CATEGORY_PARSER_DRIFT, classify_exception
 from alt_ani_core.rules.xhr import STAGE_LOAD, STAGE_REFRESH, STAGE_SHOW, xhr_detail
 from alt_ani_core.shinden import xhr as shinden_xhr
@@ -149,14 +150,6 @@ def _wait_seconds(text: str, online_id: str, backend: str) -> int:
     return value
 
 
-def _is_web_url(url: str) -> bool:
-    try:
-        parts = urlsplit(url)
-        return parts.scheme in ("http", "https") and bool(parts.hostname)
-    except ValueError:
-        return False
-
-
 @dataclass(frozen=True)
 class _Target:
     base: str
@@ -272,7 +265,7 @@ def _resolve_once(
     if src.startswith("//"):
         src = "https:" + src
     # the src is untrusted server data and may carry tokens, so it never reaches the message
-    if not _is_web_url(src):
+    if embed_host(src) is None:
         raise no_stream("unexpected_iframe_src", _API["unexpected_iframe_src"].format(online_id=repr(online_id)))
 
     return EmbedURL(url=src, referer=f"{SHINDEN_BASE}/")

@@ -24,6 +24,7 @@ from alt_ani_core.extract.common import CATEGORY_NO_STREAM_URL, ExtractError, Fi
 from alt_ani_core.messages import MESSAGES as EXCEPTIONS
 from alt_ani_core.models import ExtractionFailure
 from alt_ani_core.redaction import display_host, redact_text
+from alt_ani_core.rules.embed_url import embed_host
 from alt_ani_core.rules.failure import classify_exception, http_status_of
 from alt_ani_core.rules.stream_url import is_stream_url
 from alt_ani_core.transport.api import Transport
@@ -218,8 +219,14 @@ def resolve(
             check()
 
     ensure_live()
+    route = embed_host(embed_url)
+    if route is None:
+        err = NoStreamError(EXCEPTIONS["extract"]["invalid_embed_url"])
+        err.failure = ExtractionFailure(layer="embed", category=CATEGORY_NO_STREAM_URL)
+        raise err
+    # the CDA rewrite stays within hosts of the same rule
+    rule = HOST_RULES.get(route)
     embed_url = _normalize_url(embed_url)
-    rule = HOST_RULES.get(urlparse(embed_url).netloc.lower())
     host = display_host(embed_url)
 
     if rule is not None and rule.mode == "unsupported":

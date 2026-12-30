@@ -47,6 +47,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "all_failed": "All extractors failed for {host}",
         "all_failed_exc": "All extractors failed for {host}: {exc}",
         "invalid_stream_url": "The extractor returned an invalid stream URL.",
+        "invalid_embed_url": "The embed page address is invalid — pick another player.",
     },
     "dood": {
         "bad_base_url": "dood: cannot parse base URL from {embed_url}",
