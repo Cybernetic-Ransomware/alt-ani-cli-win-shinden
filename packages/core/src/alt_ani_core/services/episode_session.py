@@ -41,7 +41,7 @@ from alt_ani_core.models import (
     SourceSelection,
     Stream,
 )
-from alt_ani_core.redaction import redact_text
+from alt_ani_core.redaction import display_host, redact_text
 from alt_ani_core.rules import ranking
 from alt_ani_core.rules import xhr as xhr_rules
 from alt_ani_core.rules.filtering import filter_players
@@ -349,8 +349,7 @@ class EpisodeSession:
             used_fallback = True
             events.emit(ExtractorFallback(kind=kind, host=host, redacted_text=text))
 
-        # the only place the embed URL is reported; failure messages carry the host only
-        events.emit(EmbedResolved(redacted_url=redact_text(embed.url)))
+        events.emit(EmbedResolved(redacted_url=display_host(embed.url)))
         stream = extract.resolve(
             embed.url,
             embed.referer,

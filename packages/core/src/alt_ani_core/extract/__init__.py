@@ -23,7 +23,7 @@ from alt_ani_core.extract import (
 from alt_ani_core.extract.common import CATEGORY_NO_STREAM_URL, ExtractError, FinalExtractError, Stream
 from alt_ani_core.messages import MESSAGES as EXCEPTIONS
 from alt_ani_core.models import ExtractionFailure
-from alt_ani_core.redaction import redact_text
+from alt_ani_core.redaction import display_host, redact_text
 from alt_ani_core.rules.failure import classify_exception, http_status_of
 from alt_ani_core.rules.stream_url import is_stream_url
 from alt_ani_core.transport.api import Transport
@@ -163,7 +163,9 @@ def resolver_family(host: str) -> str:
 
 def _exc_text(exc: Exception, embed_url: str, host: str) -> str:
     """Format an exception for user-facing messages, replacing the embed URL with its host."""
-    text = f"{type(exc).__name__}: {exc}".replace(repr(embed_url), host).replace(embed_url, host)
+    text = f"{type(exc).__name__}: {exc}"
+    if embed_url:
+        text = text.replace(repr(embed_url), host).replace(embed_url, host)
     return redact_text(text)
 
 
@@ -217,9 +219,8 @@ def resolve(
 
     ensure_live()
     embed_url = _normalize_url(embed_url)
-    host = urlparse(embed_url).netloc.lower()
-
-    rule = HOST_RULES.get(host)
+    rule = HOST_RULES.get(urlparse(embed_url).netloc.lower())
+    host = display_host(embed_url)
 
     if rule is not None and rule.mode == "unsupported":
         reason = rule.reason or "unsupported_host"
