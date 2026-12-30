@@ -2,6 +2,7 @@
 
 import copy
 import io
+import sys
 from types import MappingProxyType
 from unittest.mock import MagicMock, patch
 
@@ -778,8 +779,9 @@ _BAD_HEIGHTS = {
     "bytes": b"720",
     "list": [720],
     "dict": {"height": 720},
-    "too-long-to-print": 10**5000,
 }
+if 0 < sys.get_int_max_str_digits() <= 5000:
+    _BAD_HEIGHTS["too-long-to-print"] = 10**5000
 _BAD_HEIGHT = pytest.mark.parametrize("bad", _BAD_HEIGHTS.values(), ids=_BAD_HEIGHTS)
 _NOT_TEXT = pytest.mark.parametrize("bad", [[], ["dash"], {"dash": 1}, True, 7, b"dash", "", "  "], ids=repr)
 
