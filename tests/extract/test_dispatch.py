@@ -1360,8 +1360,9 @@ class TestDispatchedStreamContract:
             "HTTPS://CDN.example/a//b%2Fc%20d/index.m3u8?sig=A%2Fb%3D+x&a=1&a=2#part",
             "https://[2001:db8::1]:8443/manifest.mpd",
         )
+        protocols = (StreamProtocol.PROGRESSIVE, StreamProtocol.HLS, StreamProtocol.DASH)
         stream = Stream(
-            tuple(StreamVariant(u, p, {"Referer": u}, p.value) for u, p in zip(urls, reversed(StreamProtocol), strict=True)),
+            tuple(StreamVariant(u, p, {"Referer": u}, p.value) for u, p in zip(urls, protocols, strict=True)),
             default_index=2,
         )
         used, unused = (ytdlp, native) if route == "ytdlp-only" else (native, ytdlp)
@@ -1480,6 +1481,186 @@ class TestDispatchedStreamContract:
             pending += [current.__cause__, current.__context__]
             shown += f"{current}{current!r}{current.args!r}" + "".join(traceback.format_exception(current))
         assert "SECRET" not in shown and "cdn.example" not in shown
+
+
+_TRACK_HEADERS = {"X-Marker": "HEADER_SECRET"}
+_SPLIT_FORMATS = [
+    {
+        "url": "https://tracks.example/AUDIO_SECRET.m4a?t=QUERY_SECRET",
+        "protocol": "https",
+        "vcodec": "none",
+        "acodec": "mp4a",
+        "http_headers": _TRACK_HEADERS,
+    },
+    {
+        "url": "https://tracks.example/VIDEO_SECRET.mp4?t=QUERY_SECRET",
+        "protocol": "https",
+        "height": 1080,
+        "vcodec": "avc1",
+        "acodec": "none",
+        "http_headers": _TRACK_HEADERS,
+    },
+]
+_SPLIT_INFO = {**_SPLIT_FORMATS[1], "acodec": "mp4a", "requested_formats": _SPLIT_FORMATS[::-1], "formats": _SPLIT_FORMATS}
+_TRACK_ROUTES = pytest.mark.parametrize(
+    ("url", "failure"), [_YTDLP_ROUTES["ytdlp-only"], _YTDLP_ROUTES["unknown-host"]], ids=["ytdlp-only", "unknown-host"]
+)
+
+
+@pytest.mark.unit
+class TestYtdlpIsolatedTracks:
+    @_TRACK_ROUTES
+    def test_film_with_sound_ends_the_attempt_with_success(self, url, failure):
+        film = {"url": _GOOD_URL, "height": 480, "protocol": "https", "vcodec": "avc1", "acodec": "mp4a"}
+        on_fallback = MagicMock()
+        with patch.object(YoutubeDL, "extract_info", return_value={**_SPLIT_INFO, "formats": [film, *_SPLIT_FORMATS]}):
+            stream = resolve(url, _REFERER, transport=FakeTransport().script("{}"), on_fallback=on_fallback)
+        assert [(v.label, v.url) for v in stream.variants] == [("480p", _GOOD_URL)]
+        assert stream.default.headers == {"Referer": _REFERER, "User-Agent": USER_AGENT}
+        assert on_fallback.call_count == failure.used_fallback
+
+    @_TRACK_ROUTES
+    def test_split_tracks_alone_fail_without_leaking(self, url, failure):
+        on_fallback = MagicMock()
+        with (
+            patch.object(YoutubeDL, "extract_info", return_value=_SPLIT_INFO) as extract_info,
+            pytest.raises(NoStreamError) as exc_info,
+        ):
+            resolve(url, _REFERER, transport=FakeTransport().script("{}"), on_fallback=on_fallback)
+        assert exc_info.value.failure == failure
+        extract_info.assert_called_once()
+        assert on_fallback.call_count == failure.used_fallback
+        shown = repr(on_fallback.call_args) + repr(exc_info.value) + "".join(traceback.format_exception(exc_info.value))
+        assert "SECRET" not in shown and "tracks.example" not in shown
+
+
+_MANIFEST_DIR = "https://unknownhost.example/m"
+_MANIFEST_URL = f"{_MANIFEST_DIR}/play?sig=a%2Fb"
+_MEDIA_PLAYLIST = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n1.ts\n#EXT-X-ENDLIST\n"
+_HLS_SOUND = '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="snd",NAME="pl",DEFAULT=YES,URI="audio.m3u8"\n'
+_DASH_SOUND = ("audio", "a", "mp4a.40.2")
+_DASH_PICTURE = ("video", "v", "avc1.64001f")
+_DASH_THUMBNAILS = ("image", "t", "")
+
+
+def _hls_master(*playlists: tuple[int, bool]) -> bytes:
+    entries = [
+        f'#EXT-X-STREAM-INF:BANDWIDTH={height}000,RESOLUTION={height}x{height},CODECS="avc1.64001f,mp4a.40.2"'
+        f"{',AUDIO="snd"' if external_sound else ''}\n{height}.m3u8\n"
+        for height, external_sound in playlists
+    ]
+    return ("#EXTM3U\n" + _HLS_SOUND + "".join(entries)).encode()
+
+
+def _mpd(*tracks: tuple[str, str, str], segmented: bool = True) -> bytes:
+    template = '<SegmentTemplate media="$RepresentationID$-$Number$.m4s" startNumber="1" duration="4" timescale="1"/>'
+    sets = [
+        f'<AdaptationSet mimeType="{kind}/{"jpeg" if kind == "image" else "mp4"}">{template if segmented else ""}'
+        f'<Representation id="{name}" bandwidth="1000" codecs="{codecs}"{" height='720'" if kind == "video" else ""}>'
+        f"{'' if segmented else f'<BaseURL>{_MANIFEST_DIR}/{name}.mp4</BaseURL>'}</Representation></AdaptationSet>"
+        for kind, name, codecs in tracks
+    ]
+    return (
+        '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT8S">'
+        f"<Period>{''.join(sets)}</Period></MPD>"
+    ).encode()
+
+
+@pytest.mark.unit
+class TestTracksParsedByTheRealYtdlp:
+    @pytest.fixture
+    def parse(self, monkeypatch):
+        monkeypatch.setattr(
+            "alt_ani_core.extract.jwplayer.resolve", MagicMock(side_effect=ExtractError("no url", CATEGORY_PARSER_DRIFT))
+        )
+        reported: list[dict] = []
+        real = YoutubeDL.extract_info
+
+        def _extract_info(self, *args, **kwargs):
+            reported.append(real(self, *args, **kwargs))
+            return reported[-1]
+
+        monkeypatch.setattr(YoutubeDL, "extract_info", _extract_info)
+
+        def _parse(manifest: bytes) -> tuple[dict, Stream | ExtractionFailure]:
+            requested: list[str] = []
+            playlists = {f"{_MANIFEST_DIR}/{name}.m3u8": _MEDIA_PLAYLIST for name in ("audio", "360", "720")}
+            with _ytdlp_serves({_MANIFEST_URL: manifest, **playlists}, requested):
+                try:
+                    outcome = resolve(_MANIFEST_URL, _REFERER, transport=_TRANSPORT)
+                except NoStreamError as exc:
+                    outcome = exc.failure
+            assert set(requested) <= {_MANIFEST_URL, *playlists}
+            (info,) = reported
+            return info, outcome
+
+        return _parse
+
+    @staticmethod
+    def _codecs(info: dict) -> dict[str, tuple]:
+        return {fmt["url"].rpartition("/")[2]: (fmt.get("vcodec"), fmt.get("acodec")) for fmt in info["formats"]}
+
+    def test_hls_playlist_with_external_sound_gives_way_to_one_with_its_own(self, parse):
+        info, stream = parse(_hls_master((360, False), (720, True)))
+        assert self._codecs(info) == {
+            "audio.m3u8": ("none", None),
+            "360.m3u8": ("avc1.64001f", "mp4a.40.2"),
+            "720.m3u8": ("avc1.64001f", "none"),
+        }
+        assert {v.label: v.url for v in stream.variants} == {"360p": f"{_MANIFEST_DIR}/360.m3u8"}
+        assert stream.default.protocol is StreamProtocol.HLS
+
+    def test_hls_with_external_sound_only_is_no_stream(self, parse):
+        info, failure = parse(_hls_master((720, True)))
+        assert [fmt["protocol"] for fmt in info["requested_formats"]] == ["m3u8_native", "m3u8_native"]
+        assert failure == _after_fallback("jwplayer", CATEGORY_PARSER_DRIFT)
+
+    def test_segmented_dash_with_sound_stays_the_whole_document(self, parse):
+        info, stream = parse(_mpd(_DASH_SOUND, _DASH_PICTURE))
+        assert {(f["protocol"], f["url"], f["manifest_url"]) for f in (*info["formats"], *info["requested_formats"])} == {
+            ("http_dash_segments", _MANIFEST_URL, _MANIFEST_URL)
+        }
+        assert {(f["vcodec"], f["acodec"]) for f in info["formats"]} == {("none", "mp4a.40.2"), ("avc1.64001f", "none")}
+        assert [(v.label, v.url, v.protocol, v.container) for v in stream.variants] == [
+            ("720p", _MANIFEST_URL, StreamProtocol.DASH, None)
+        ]
+
+    @pytest.mark.parametrize("codecs", [("mp4a.40.2", "avc1.64001f"), ("", "")], ids=["known-codecs", "unknown-codecs"])
+    def test_dash_thumbnails_do_not_disqualify_the_film(self, parse, codecs):
+        info, stream = parse(_mpd(("audio", "a", codecs[0]), ("video", "v", codecs[1]), _DASH_THUMBNAILS))
+        (thumbnails,) = [fmt for fmt in info["formats"] if fmt["protocol"] == "mhtml"]
+        assert (thumbnails["url"], thumbnails["vcodec"], thumbnails["acodec"]) == (_MANIFEST_URL, "none", "none")
+        assert [(v.label, v.url, v.protocol) for v in stream.variants] == [("720p", _MANIFEST_URL, StreamProtocol.DASH)]
+
+    @pytest.mark.parametrize("image", [None, "jpeg", "avif"])
+    @pytest.mark.parametrize("sound", ["mp4a.40.2", ""], ids=["known-sound", "unknown-sound"])
+    def test_dash_picture_without_codecs_and_height_is_kept(self, parse, sound, image):
+        tracks = [("audio", "a", sound), ("video", "v", ""), *([_DASH_THUMBNAILS] if image else [])]
+        manifest = _mpd(*tracks).replace(b" height='720'", b' width="1280" frameRate="24"')
+        info, stream = parse(manifest.replace(b"image/jpeg", f"image/{image}".encode()))
+        (picture,) = [fmt for fmt in info["formats"] if fmt.get("width")]
+        assert (picture.get("height"), picture.get("vcodec"), picture.get("acodec")) == (None, None, None)
+        assert sum(fmt["protocol"] == "mhtml" for fmt in info["formats"]) == bool(image)
+        assert [(v.label, v.url, v.protocol, v.container) for v in stream.variants] == [
+            ("", _MANIFEST_URL, StreamProtocol.DASH, None)
+        ]
+
+    @pytest.mark.parametrize(
+        ("manifest", "urls"),
+        [
+            (_mpd(_DASH_SOUND, _DASH_PICTURE, segmented=False), {f"{_MANIFEST_DIR}/a.mp4", f"{_MANIFEST_DIR}/v.mp4"}),
+            (_mpd(_DASH_PICTURE), {_MANIFEST_URL}),
+            (_mpd(_DASH_SOUND), {_MANIFEST_URL}),
+            (_mpd(_DASH_PICTURE, _DASH_THUMBNAILS), {_MANIFEST_URL}),
+            (_mpd(_DASH_SOUND, _DASH_THUMBNAILS), {_MANIFEST_URL}),
+        ],
+        ids=["separate-files", "no-sound", "sound-only", "no-sound-with-thumbnails", "sound-only-with-thumbnails"],
+    )
+    def test_dash_without_picture_and_sound_under_one_address_is_no_stream(self, parse, manifest, urls):
+        info, failure = parse(manifest)
+        assert {fmt["url"] for fmt in info["formats"]} == urls
+        assert {fmt["manifest_url"] for fmt in info["formats"]} == {_MANIFEST_URL}
+        assert failure == _after_fallback("jwplayer", CATEGORY_PARSER_DRIFT)
 
 
 @pytest.mark.unit
