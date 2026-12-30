@@ -1,12 +1,15 @@
 """Tests for extract/ytdlp_resolver.py."""
 
+import copy
 import io
+from types import MappingProxyType
 from unittest.mock import MagicMock, patch
 
 import pytest
 from yt_dlp.networking import Response
 from yt_dlp.networking.exceptions import HTTPError, TransportError
-from yt_dlp.utils import DownloadError, ExtractorError, RegexNotFoundError, UnsupportedError
+from yt_dlp.utils import DownloadError, ExtractorError, LazyList, RegexNotFoundError, UnsupportedError
+from yt_dlp.utils.networking import HTTPHeaderDict
 
 from alt_ani_core.config import USER_AGENT, ExtractOptions
 from alt_ani_core.errors import OperationCancelled, StaleSessionError
@@ -757,6 +760,241 @@ class TestWholeMpd:
 
     def test_copy_of_thumbnails_outside_dash_is_still_dropped(self):
         _no_stream({"formats": [_STORYBOARD, _mp4(_STORYBOARD["url"], 720)]})
+
+
+_BAD_HEIGHTS = {
+    "none": None,
+    "zero": 0,
+    "negative": -1,
+    "negative-float": -720.0,
+    "true": True,
+    "false": False,
+    "fraction": 720.5,
+    "nan": float("nan"),
+    "inf": float("inf"),
+    "minus-inf": float("-inf"),
+    "digits": "720",
+    "label": "720p",
+    "bytes": b"720",
+    "list": [720],
+    "dict": {"height": 720},
+    "too-long-to-print": 10**5000,
+}
+_BAD_HEIGHT = pytest.mark.parametrize("bad", _BAD_HEIGHTS.values(), ids=_BAD_HEIGHTS)
+_NOT_TEXT = pytest.mark.parametrize("bad", [[], ["dash"], {"dash": 1}, True, 7, b"dash", "", "  "], ids=repr)
+
+
+def _shown(info: object) -> list[tuple[str, str]]:
+    return [(v.label, v.url) for v in _resolve_info(info).variants]
+
+
+@pytest.mark.unit
+class TestHeights:
+    @_BAD_HEIGHT
+    def test_film_with_an_unusable_height_is_kept_without_a_label(self, bad):
+        assert _shown({"formats": [_movie("v", bad)]}) == [("", _url("v"))]
+        assert _shown({**_movie("top", bad), "formats": [_movie("v", bad)]}) == [("", _url("top"))]
+
+    @_BAD_HEIGHT
+    @pytest.mark.parametrize("bad_first", [True, False])
+    def test_unusable_height_never_joins_the_ranking(self, bad, bad_first):
+        entries = [_movie("bad", bad), _movie(480, 480)]
+        stream = _resolve_info({"formats": entries if bad_first else entries[::-1]})
+        assert _labelled(stream) == {"480p": _url(480)}
+        assert {stream.select(quality).url for quality in ("best", "worst", "720p")} == {_url(480)}
+
+    @pytest.mark.parametrize("heights", [(480, 720.0), (720.0, 480), (480.0, 720)], ids=str)
+    def test_selection_agrees_with_heights_given_as_whole_floats(self, heights):
+        stream = _resolve_info({"formats": [_movie(int(height), height) for height in heights]})
+        assert stream.labels == tuple(f"{int(height)}p" for height in heights)
+        assert [v.height for v in stream.variants] == list(heights)
+        assert (stream.default.label, stream.default.url) == ("720p", _url(720))
+        picked = {quality: stream.select(quality).url for quality in ("best", "worst", "480p", "720p", "1080p")}
+        assert picked == {"best": _url(720), "worst": _url(480), "480p": _url(480), "720p": _url(720), "1080p": _url(720)}
+
+    @pytest.mark.parametrize("heights", [(720, 720.0), (720.0, 720)], ids=str)
+    def test_both_notations_are_one_quality_taken_from_the_last_usable_variant(self, heights):
+        first = _movie("a", heights[0], http_headers={"X-Marker": "a"})
+        last = {"url": _PLAYLIST, "protocol": "m3u8_native", "height": heights[1], "http_headers": {"X-Marker": "b"}}
+        stream = _resolve_info({"formats": [first, _movie(480, 480), last, _mp4(_BAD, heights[1])]})
+        assert (stream.labels, stream.default_index) == (("720p", "480p"), 0)
+        assert (stream.default.url, stream.default.protocol, stream.default.container) == (_PLAYLIST, StreamProtocol.HLS, None)
+        assert stream.default.headers["X-Marker"] == "b"
+
+    @pytest.mark.parametrize("height", [1, 8640, 10**30], ids=str)
+    def test_height_has_no_upper_limit_of_its_own(self, height):
+        assert _shown({"formats": [_movie("v", height)]}) == [(f"{height}p", _url("v"))]
+
+    def test_without_a_height_the_last_usable_format_replaces_a_rejected_top_level(self):
+        formats = [_movie("a", True), _movie("b", "720"), _silent("v", float("nan")), _mp4(_BAD, -1)]
+        assert _shown({**_mp4(_BAD, 1080), "formats": formats}) == [("", _url("b"))]
+
+    def test_height_of_the_top_level_alone_makes_no_label(self):
+        assert _shown({**_movie("top", 1080), "formats": [_movie("v", True)]}) == [("", _url("top"))]
+
+
+_NOT_A_COLLECTION = {
+    "text": "https://cdn.example/v.mp4",
+    "bytes": b"abc",
+    "single-format": _movie("lone", 1080),
+    "number": 7,
+    "bool": True,
+    "bad-entries": [None, "bad", 7, b"x", [_movie("nested", 2160)]],
+}
+
+
+@pytest.mark.unit
+class TestMalformedCollections:
+    @pytest.mark.parametrize(
+        "info", [None, {}, [], "text", 7, True, [_movie("v")], (_movie("v"),)], ids=lambda v: type(v).__name__
+    )
+    def test_result_that_is_not_a_mapping_is_no_info(self, info):
+        with _patch_ydl(info), pytest.raises(ExtractError) as exc_info:
+            resolve(_EMBED, _REFERER)
+        assert (exc_info.value.category, exc_info.value.http_status) == ("no_stream_url", None)
+        assert str(exc_info.value) == MESSAGES["ytdlp"]["no_info"].format(embed_url=repr(_EMBED))
+
+    @pytest.mark.parametrize("bad", _NOT_A_COLLECTION.values(), ids=_NOT_A_COLLECTION)
+    def test_malformed_collection_provides_nothing(self, bad):
+        assert _shown({**_movie("top"), "formats": bad}) == [("", _url("top"))]
+        assert _shown({"formats": [_movie("v", 720)], "requested_formats": bad}) == [("720p", _url("v"))]
+        _no_stream({"formats": bad})
+        _no_stream({"formats": bad, "requested_formats": bad})
+
+    def test_malformed_entries_leave_their_neighbours_in_order(self):
+        formats = [None, _movie(720, 720), "bad", [_movie("nested", 2160)], _movie(480, 480), 7]
+        assert _shown({"formats": formats, "requested_formats": ["bad", None]}) == [("720p", _url(720)), ("480p", _url(480))]
+
+    @pytest.mark.parametrize("wrap", [tuple, LazyList, lambda items: [MappingProxyType(item) for item in items]])
+    def test_any_sequence_of_mappings_is_read_in_every_pass(self, wrap):
+        info = {"formats": wrap([_movie(480, 480), _silent("v", 1080)]), "requested_formats": wrap([_silent(480)])}
+        _no_stream(info)
+        info = {"formats": wrap([_movie(480, 480), _silent("v", 1080), _movie(720, 720), _HTML])}
+        assert _shown(MappingProxyType(info)) == [("480p", _url(480)), ("720p", _url(720))]
+
+    @pytest.mark.parametrize("plan", [["bad"], [None, _AUDIO_TRACK]], ids=["nothing-left", "sound-left"])
+    def test_damaged_merge_plan_still_means_the_codecs_are_merged(self, plan):
+        merged = _dash(height=1080, vcodec="avc1", acodec="mp4a", requested_formats=plan)
+        _no_stream({**merged, "formats": [_DASH_VIDEO]})
+        assert _shown({**merged, "requested_formats": [], "formats": [_DASH_VIDEO]}) == [("", _MPD)]
+
+    def test_input_is_not_modified(self):
+        info = {
+            **_movie("top", "720", protocol=["dash"], http_headers={1: "x", "X-OK": "1"}),
+            "formats": [None, _movie("v", 720.0, ext=[], vcodec=True, http_headers=["x"]), _movie("w", True)],
+            "requested_formats": ("bad", _silent("s", -1)),
+        }
+        before = copy.deepcopy(info)
+        assert _shown(info) == [("720p", _url("v"))]
+        assert info == before
+        assert repr(info) == repr(before)
+
+
+@pytest.mark.unit
+class TestMalformedText:
+    @_NOT_TEXT
+    def test_page_is_not_a_manifest_because_of_a_malformed_protocol(self, bad):
+        page = {"url": "https://host.example/page", "protocol": bad, "ext": "html"}
+        _no_stream(page)
+        _no_stream({**page, "formats": [{**page, "ext": bad, "height": 720}]})
+
+    @_NOT_TEXT
+    @pytest.mark.parametrize(
+        ("url", "protocol", "container"),
+        [
+            (_url("v"), StreamProtocol.PROGRESSIVE, "mp4"),
+            ("https://cdn.example/v.webm", StreamProtocol.PROGRESSIVE, "webm"),
+            (_MASTER, StreamProtocol.HLS, None),
+            ("https://cdn.example/v.mpd", StreamProtocol.DASH, None),
+        ],
+        ids=["mp4", "webm", "hls", "dash"],
+    )
+    def test_malformed_protocol_and_ext_leave_the_decision_to_the_url(self, bad, url, protocol, container):
+        variant = _resolve_info({"formats": [{"url": url, "protocol": bad, "ext": bad, "height": 720}]}).default
+        assert (variant.protocol, variant.container) == (protocol, container)
+
+    @_NOT_TEXT
+    def test_malformed_codec_neither_excludes_a_film_nor_hides_a_missing_track(self, bad):
+        assert _shown({"formats": [_movie("v", 720, vcodec=bad, acodec=bad)]}) == [("720p", _url("v"))]
+        _no_stream({"formats": [_movie("v", 720, vcodec=bad, acodec="none")]})
+        _no_stream({"formats": [_movie("v", 720, vcodec="none", acodec=bad)]})
+
+
+@pytest.mark.unit
+class TestMalformedDashEvidence:
+    @staticmethod
+    def _never_a_film(track: dict, copy_: dict) -> None:
+        _no_stream({"formats": [track, copy_]})
+        _no_stream({**copy_, "formats": [track]})
+        _no_stream({"formats": [track], "requested_formats": [copy_]})
+        _no_stream({**_dash(), "formats": [track], "requested_formats": [copy_]})
+
+    @_BAD_HEIGHT
+    def test_malformed_height_is_no_picture_in_a_sound_only_document(self, bad):
+        self._never_a_film(_DASH_AUDIO, _dash(height=bad))
+
+    @_NOT_TEXT
+    @pytest.mark.parametrize("field", ["vcodec", "format_note"])
+    def test_malformed_text_is_no_picture_in_a_sound_only_document(self, field, bad):
+        self._never_a_film(_DASH_AUDIO, _dash(**{field: bad}))
+
+    @_NOT_TEXT
+    def test_malformed_codec_is_no_sound_in_a_silent_document(self, bad):
+        self._never_a_film(_DASH_VIDEO, _dash(vcodec="none", acodec=bad))
+
+    @_NOT_TEXT
+    @pytest.mark.parametrize("field", ["vcodec", "acodec"])
+    def test_malformed_codec_does_not_make_a_representation_muxed(self, field, bad):
+        muxed = _dash(height=360, **{"vcodec": "avc1", "acodec": "mp4a", field: bad})
+        _no_stream({"formats": [_DASH_VIDEO, muxed]})
+        _no_stream({**muxed, "formats": [_DASH_VIDEO]})
+
+    @pytest.mark.parametrize("note", ["DASH video", "DASH video, dvh1.08.07"])
+    def test_parser_note_still_names_a_picture_next_to_malformed_fields(self, note):
+        picture = _dash(format_note=note, height=True, vcodec=[])
+        assert _shown({"formats": [_DASH_AUDIO, picture]}) == [("", _MPD)]
+
+
+_DEFAULT_HEADERS = {"Referer": _REFERER, "User-Agent": USER_AGENT}
+
+
+@pytest.mark.unit
+class TestMalformedHeaders:
+    @pytest.mark.parametrize(
+        ("own", "expected"),
+        [
+            (["x"], {}),
+            ([("X-Pair", "1")], {}),
+            ("X-Text: 1", {}),
+            (7, {}),
+            (False, {}),
+            ({}, {}),
+            ({1: "x", "X-Bad": 4}, {}),
+            ({1: "x", "X-Bad": 4, b"X-Bytes": b"1", "X-None": None, "X-OK": "1"}, {"X-OK": "1"}),
+            (
+                HTTPHeaderDict({"X-OK": "1", "Referer": "https://film.example/"}),
+                {"X-Ok": "1", "Referer": "https://film.example/"},
+            ),
+            (MappingProxyType({"X-OK": "", "User-Agent": "film"}), {"X-OK": "", "User-Agent": "film"}),
+        ],
+        ids=["list", "pairs", "text", "number", "false", "empty", "only-bad-pairs", "mixed", "ytdlp-type", "mapping"],
+    )
+    @pytest.mark.parametrize("height", [None, 480])
+    def test_only_text_pairs_are_kept_and_nothing_is_inherited(self, own, expected, height):
+        info = {"http_headers": {"X-Top": "1"}, "formats": [_movie("v", height, http_headers=own)]}
+        assert _resolve_info(info).default.headers == {**_DEFAULT_HEADERS, **expected}
+        assert _resolve_info(_movie("top", http_headers=own)).default.headers == {**_DEFAULT_HEADERS, **expected}
+
+    @pytest.mark.parametrize("own", [{}, {"http_headers": None}], ids=["absent", "none"])
+    def test_format_without_headers_inherits_only_the_text_pairs(self, own):
+        info = {"http_headers": {"X-Top": "1", "X-Bad": 4, 1: "x"}, "formats": [{**_VIDEO, "height": 480, **own}]}
+        assert _resolve_info(info).default.headers == {**_DEFAULT_HEADERS, "X-Top": "1"}
+        assert _resolve_info({**info, "http_headers": ["x"]}).default.headers == _DEFAULT_HEADERS
+
+    def test_neighbours_do_not_share_headers(self):
+        formats = [_movie(480, 480, http_headers={"X-Low": "1", "X-Bad": 4}), _movie(720, 720, http_headers=["x"])]
+        stream = _resolve_info({"formats": formats})
+        assert [v.headers for v in stream.variants] == [{**_DEFAULT_HEADERS, "X-Low": "1"}, _DEFAULT_HEADERS]
 
 
 _NO_FORMATS = "No video formats found!"

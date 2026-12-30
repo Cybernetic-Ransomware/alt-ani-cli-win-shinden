@@ -1534,6 +1534,59 @@ class TestYtdlpIsolatedTracks:
         assert "SECRET" not in shown and "tracks.example" not in shown
 
 
+_MALFORMED_FORMATS = [
+    None,
+    "ENTRY_SECRET",
+    ["NESTED_SECRET"],
+    {
+        "url": "https://cdn.example:PORT_SECRET/v.mp4",
+        "height": "HEIGHT_SECRET",
+        "protocol": ["PROTOCOL_SECRET"],
+        "http_headers": {"X-Marker": "REFUSED_SECRET"},
+    },
+    {"url": {"URL_SECRET": 1}, "height": {"HEIGHT_SECRET": 1}, "http_headers": ["HEADER_SECRET"]},
+    {"url": "https://tracks.example/a.mp4?t=QUERY_SECRET", "height": True, "vcodec": "none", "acodec": ["CODEC_SECRET"]},
+]
+_MALFORMED_INFO = {**_MALFORMED_FORMATS[3], "formats": _MALFORMED_FORMATS, "requested_formats": ["PLAN_SECRET"]}
+
+
+@pytest.mark.unit
+class TestYtdlpMalformedMetadata:
+    @_TRACK_ROUTES
+    def test_film_among_malformed_entries_is_returned_with_its_own_data(self, url, failure):
+        signed = "https://cdn.example/720.mp4?b=2&a=1&sig=x%2Fy%3D"
+        film = {"url": signed, "height": 720.0, "protocol": "https", "http_headers": {"X-Film": "1", "X-Bad": ["PAIR_SECRET"]}}
+        low = {"url": _GOOD_URL, "height": 480, "protocol": "https", "http_headers": ["LIST_SECRET"]}
+        info = {**_MALFORMED_INFO, "formats": [low, *_MALFORMED_FORMATS, film]}
+        on_fallback = MagicMock()
+        with patch.object(YoutubeDL, "extract_info", return_value=info) as extract_info:
+            stream = resolve(url, _REFERER, transport=FakeTransport().script("{}"), on_fallback=on_fallback)
+        assert [(v.label, v.url) for v in stream.variants] == [("480p", _GOOD_URL), ("720p", signed)]
+        defaults = {"Referer": _REFERER, "User-Agent": USER_AGENT}
+        assert [v.headers for v in stream.variants] == [defaults, {**defaults, "X-Film": "1"}]
+        assert stream.default is stream.select("best") is stream.variants[1]
+        assert "SECRET" not in repr(stream) + repr(on_fallback.call_args)
+        extract_info.assert_called_once()
+        assert on_fallback.call_count == failure.used_fallback
+
+    @_TRACK_ROUTES
+    @pytest.mark.parametrize("info", [_MALFORMED_INFO, ["RESULT_SECRET"]], ids=["entries", "result"])
+    def test_only_malformed_metadata_fails_without_leaking(self, url, failure, info):
+        on_fallback = MagicMock()
+        with (
+            patch.object(YoutubeDL, "extract_info", return_value=info) as extract_info,
+            pytest.raises(NoStreamError) as exc_info,
+        ):
+            resolve(url, _REFERER, transport=FakeTransport().script("{}"), on_fallback=on_fallback)
+        assert exc_info.value.failure == failure
+        extract_info.assert_called_once()
+        assert on_fallback.call_count == failure.used_fallback
+        chain = [exc_info.value, exc_info.value.__cause__, exc_info.value.__context__]
+        shown = repr(on_fallback.call_args) + "".join(f"{exc}{exc!r}{getattr(exc, 'args', '')}" for exc in chain)
+        shown += "".join(traceback.format_exception(exc_info.value))
+        assert "SECRET" not in shown and "tracks.example" not in shown and "cdn.example" not in shown
+
+
 _MANIFEST_DIR = "https://unknownhost.example/m"
 _MANIFEST_URL = f"{_MANIFEST_DIR}/play?sig=a%2Fb"
 _MEDIA_PLAYLIST = b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n1.ts\n#EXT-X-ENDLIST\n"

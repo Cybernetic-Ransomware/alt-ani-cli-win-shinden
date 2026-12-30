@@ -1,3 +1,5 @@
+from collections.abc import Mapping, Sequence
+
 from alt_ani_core.config import USER_AGENT, YTDLP_SOCKET_TIMEOUT_SEC, ExtractOptions
 from alt_ani_core.extract.common import (
     CATEGORY_NO_STREAM_URL,
@@ -13,6 +15,7 @@ from alt_ani_core.models import StreamVariant
 from alt_ani_core.rules.stream_url import is_stream_url
 
 _HTML_EXTS = frozenset({"html", "htm", "xhtml"})
+_TEXT_FIELDS = ("protocol", "ext", "format_note", "vcodec", "acodec")
 
 
 def _cause_chain(exc: BaseException) -> list[BaseException]:
@@ -72,9 +75,36 @@ class _SilentLogger:
         pass
 
 
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _height(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not value.is_integer():
+        return None
+    height = int(value)
+    try:
+        # Python refuses to print or parse an int of thousands of digits, so it could never be a label
+        str(height)
+    except ValueError:
+        return None
+    return height if height > 0 else None
+
+
+def _normalized(fmt: Mapping) -> dict:
+    """Addresses and headers stay raw, because a malformed one means something else than a missing one."""
+    return {**fmt, **{field: _text(fmt.get(field)) for field in _TEXT_FIELDS}, "height": _height(fmt.get("height"))}
+
+
+def _mappings(value: object) -> list[Mapping]:
+    return [item for item in value if isinstance(item, Mapping)] if isinstance(value, Sequence) else []
+
+
 def _protocol(fmt: dict, url: str) -> StreamProtocol:
     """yt-dlp names the protocol of every format; the URL is only consulted when it does not."""
-    name = str(fmt.get("protocol") or "")
+    name = fmt.get("protocol") or ""
     if name.startswith("m3u8"):
         return StreamProtocol.HLS
     if "dash" in name:
@@ -98,7 +128,7 @@ def _url_of(fmt: dict) -> str:
 def _is_html(fmt: dict) -> bool:
     """yt-dlp may derive ext from the URL alone, so an HLS/DASH manifest can carry ext=html."""
     url = _url_of(fmt)
-    is_html_ext = str(fmt.get("ext") or "").lower() in _HTML_EXTS
+    is_html_ext = (fmt.get("ext") or "").lower() in _HTML_EXTS
     return bool(url) and is_html_ext and _protocol(fmt, url) is StreamProtocol.PROGRESSIVE
 
 
@@ -124,7 +154,7 @@ def _is_picture_in_mpd(fmt: dict) -> bool:
         fmt.get("vcodec")
         or fmt.get("acodec") == "none"
         or fmt.get("height")
-        or str(fmt.get("format_note") or "").startswith("DASH video")
+        or (fmt.get("format_note") or "").startswith("DASH video")
     )
     return is_mpd and fmt.get("vcodec") != "none" and bool(has_picture)
 
@@ -136,10 +166,9 @@ def _is_muxed_in_manifest(fmt: dict) -> bool:
     return is_muxed and not fmt.get("requested_formats") and _url_of(fmt) == fmt.get("manifest_url")
 
 
-def _complete_formats(info: dict) -> list[dict]:
+def _complete_formats(candidates: list[dict], requested: list[dict]) -> list[dict]:
     """The player gets a single URL, so a format counts only when nothing says that URL lacks picture or sound."""
-    candidates = [info, *(info.get("formats") or [])]
-    entries = [*candidates, *(info.get("requested_formats") or [])]
+    entries = [*candidates, *requested]
     mpds = {_url_of(fmt) for fmt in entries if _is_picture_in_mpd(fmt)}
     sound = [fmt for fmt in entries if fmt.get("vcodec") == "none" and fmt.get("acodec") not in (None, "none")]
     whole_mpds = {url for url in mpds if any(fmt.get("manifest_url") == url for fmt in sound)}
@@ -163,14 +192,15 @@ def _complete_formats(info: dict) -> list[dict]:
     return [fmt for fmt in candidates if is_complete(fmt)]
 
 
-def _headers(own: dict | None, referer: str) -> dict[str, str]:
-    return {"Referer": referer, "User-Agent": USER_AGENT, **(own or {})}
+def _headers(own: object, referer: str) -> dict[str, str]:
+    pairs = own.items() if isinstance(own, Mapping) else ()
+    valid = {name: value for name, value in pairs if isinstance(name, str) and isinstance(value, str)}
+    return {"Referer": referer, "User-Agent": USER_AGENT, **valid}
 
 
 def _variant(fmt: dict, url: str, headers: dict[str, str], label: str = "") -> StreamVariant:
     protocol = _protocol(fmt, url)
-    ext = fmt.get("ext")
-    container = ext if protocol is StreamProtocol.PROGRESSIVE and isinstance(ext, str) and ext else None
+    container = fmt.get("ext") if protocol is StreamProtocol.PROGRESSIVE else None
     return StreamVariant(
         url=url, protocol=protocol, headers=headers, label=label, container=container or container_of(url, protocol)
     )
@@ -203,15 +233,18 @@ def resolve(embed_url: str, referer: str, options: ExtractOptions | None = None)
         category, http_status = _classify_ytdlp_error(exc)
         raise ExtractError(str(exc), category, http_status) from exc
 
-    if not info:
+    if not isinstance(info, Mapping) or not info:
         raise ExtractError(EXCEPTIONS["ytdlp"]["no_info"].format(embed_url=repr(embed_url)), CATEGORY_NO_STREAM_URL)
 
-    html_urls = {_url_of(fmt) for fmt in (info, *(info.get("formats") or [])) if _is_html(fmt)}
-    usable = [fmt for fmt in _complete_formats(info) if _is_playable(fmt, html_urls)]
-    top_level_ok = any(fmt is info for fmt in usable)
-    formats = [fmt for fmt in usable if fmt is not info]
+    top = _normalized(info)
+    candidates = [top, *(_normalized(fmt) for fmt in _mappings(info.get("formats")) if fmt is not info)]
+    requested = [_normalized(fmt) for fmt in _mappings(info.get("requested_formats"))]
+    html_urls = {_url_of(fmt) for fmt in candidates if _is_html(fmt)}
+    usable = [fmt for fmt in _complete_formats(candidates, requested) if _is_playable(fmt, html_urls)]
+    top_level_ok = any(fmt is top for fmt in usable)
+    formats = [fmt for fmt in usable if fmt is not top]
     # yt-dlp copies its best pick to the top level, so headers next to a rejected URL belong to that URL only
-    shared_headers = info.get("http_headers") if top_level_ok or _reported_address(info) in (None, "") else None
+    shared_headers = top.get("http_headers") if top_level_ok or _reported_address(top) in (None, "") else None
 
     def variant(fmt: dict, label: str = "") -> StreamVariant:
         own = fmt.get("http_headers")
@@ -221,7 +254,7 @@ def resolve(embed_url: str, referer: str, options: ExtractOptions | None = None)
     best_label = ""
     best_height = 0
     for fmt in formats:
-        height = fmt.get("height") or 0
+        height = fmt["height"]
         if height:
             label = f"{height}p"
             by_label[label] = variant(fmt, label)
@@ -234,7 +267,7 @@ def resolve(embed_url: str, referer: str, options: ExtractOptions | None = None)
         return Stream(variants=variants, default_index=list(by_label).index(best_label))
 
     if top_level_ok:
-        return Stream(variants=(variant(info),))
+        return Stream(variants=(variant(top),))
     if formats:
         return Stream(variants=(variant(formats[-1]),))
     raise ExtractError(EXCEPTIONS["ytdlp"]["no_url"].format(embed_url=repr(embed_url)), CATEGORY_NO_STREAM_URL)
