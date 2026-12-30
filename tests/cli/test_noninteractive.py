@@ -1,5 +1,6 @@
 """Unattended runs end to end: a real Engine on a fake shinden.pl, with only the extractor, player and downloader stubbed."""
 
+import html
 import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -1107,6 +1108,35 @@ class TestMainDownloadRefusedDispatchedStream:
 
 
 @pytest.mark.unit
+class TestMainEmbedHost:
+    @pytest.mark.parametrize("works", [True, False], ids=["fallback-works", "all-fail"])
+    def test_only_the_embed_host_reaches_the_terminal(self, works, site, transport, run_main, console, capsys, diag_log):
+        url = "https://C5User:C5Pass@player.example:8443/e/C5Path?sig=C5Query&C5Bare#C5Frag"
+        site.series([_EP1])
+        site.embed("11", html.escape(url))
+        site.episode(_EP1, [_PLAYER_A])
+        transport.route(url, "")
+        info = {"url": "https://cdn.example/v.mp4"} if works else {}
+        with (
+            patch("yt_dlp.YoutubeDL.YoutubeDL.extract_info", return_value=info) as extract_info,
+            patch("alt_ani_cli.player.runner.play", return_value=MagicMock(rc=0, elapsed=5.0)) as play,
+        ):
+            result = run_main(["--url", SERIES_URL, "-e", "1"])
+
+        assert result.code is None
+        assert "Embed: player.example" in console.of("info")
+        extract_info.assert_called_once_with(url, download=False)
+        assert url in transport.urls
+        assert play.called is works
+        warnings = "\n".join(console.of("warn"))
+        assert "player.example" in warnings
+        assert ("nie zadziałał dla odcinka 1" in warnings) is not works
+        captured = capsys.readouterr()
+        shown = (captured.out + captured.err + console.text + diag_log()).lower()
+        assert [secret for secret in ("c5", "8443", "traceback") if secret in shown] == []
+
+
+@pytest.mark.unit
 class TestMainTransportErrorOutsideXhr:
     def test_episode_page_timeout_exits_1_without_traceback(self, site, transport, run_main, console, capsys, actions):
         site.series([_EP1])
@@ -1147,7 +1177,7 @@ class TestMainEndToEnd:
         (entry,) = SqliteHistory(cli_paths.history_db).download_entries()
         assert entry.episodes == frozenset({3.0})
         assert _watch_history(cli_paths) == []
-        assert "Embed: https://playera.example/e/11" in console.of("info")
+        assert "Embed: playera.example" in console.of("info")
 
     def test_continue_resumes_from_sqlite_history(self, site, engine, actions, run_main, cli_paths):
         SqliteHistory(cli_paths.history_db).record_watch(REF, 3.0)

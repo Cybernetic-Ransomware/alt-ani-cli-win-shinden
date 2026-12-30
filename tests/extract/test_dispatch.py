@@ -415,6 +415,115 @@ class TestResolveDispatch:
         on_fallback.assert_not_called()
 
 
+_EMBED_SECRETS = ("c5user", "c5pass", "8443", "c5path", "c5query", "c5bare", "c5frag")
+
+
+def _leaked(*shown: object) -> list[str]:
+    text = "".join(str(part) for part in shown).lower()
+    return [secret for secret in _EMBED_SECRETS if secret in text]
+
+
+@pytest.mark.unit
+class TestEmbedHostReporting:
+    _TAIL = "/e/C5Path?sig=C5Query&C5Bare#C5Frag"
+    _FULL = f"https://C5User:C5Pass@player.example:8443{_TAIL}"
+
+    @pytest.fixture
+    def extract_info(self, monkeypatch):
+        mock = MagicMock(name="extract_info", return_value={})
+        monkeypatch.setattr(YoutubeDL, "extract_info", mock)
+        return mock
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            _FULL,
+            f"https://player.example{_TAIL}",
+            "https://player.example/e/C5Path?C5Bare",
+            "https://player.example/e/C5Path?=C5Query",
+            "https://player.example/e/C5Path#C5Frag",
+            "https://player.example/e/C5Path",
+        ],
+        ids=["full", "no-login-or-port", "bare", "nameless", "fragment", "path"],
+    )
+    def test_unknown_host_failing_in_both_layers_shows_the_host_only(self, extract_info, url):
+        on_fallback = MagicMock()
+        transport = FakeTransport().script("")
+        with pytest.raises(NoStreamError) as exc_info:
+            resolve(url, _REFERER, transport=transport, on_fallback=on_fallback)
+
+        on_fallback.assert_called_once_with(
+            "jwplayer_fallback",
+            "player.example",
+            "ExtractError: " + MESSAGES["jwplayer"]["no_video_url"].format(embed_url="player.example"),
+        )
+        assert str(exc_info.value) == MESSAGES["extract"]["all_failed_exc"].format(
+            host="player.example",
+            exc="ExtractError: " + MESSAGES["ytdlp"]["no_info"].format(embed_url="player.example"),
+        )
+        assert exc_info.value.failure == ExtractionFailure(
+            layer="jwplayer",
+            category=CATEGORY_PARSER_DRIFT,
+            http_status=None,
+            used_fallback=True,
+            fallback_layer="ytdlp",
+            fallback_category=CATEGORY_NO_STREAM_URL,
+            fallback_http_status=None,
+        )
+        assert transport.urls == [url]
+        extract_info.assert_called_once_with(url, download=False)
+
+    def test_unknown_host_notice_is_safe_when_the_fallback_works(self, extract_info):
+        extract_info.return_value = {"url": "https://cdn.example/v.mp4"}
+        on_fallback = MagicMock()
+
+        stream = resolve(self._FULL, _REFERER, transport=FakeTransport().script(""), on_fallback=on_fallback)
+
+        assert stream.default.url == "https://cdn.example/v.mp4"
+        extract_info.assert_called_once_with(self._FULL, download=False)
+        on_fallback.assert_called_once()
+        event, host, text = on_fallback.call_args.args
+        assert (event, host) == ("jwplayer_fallback", "player.example")
+        assert text.endswith("player.example")
+        assert _leaked(text) == []
+
+    @pytest.mark.parametrize("mode", ["custom", "jwplayer"])
+    def test_known_host_keeps_www_and_both_layers_get_the_full_url(self, mode):
+        url = f"https://www.known.example{self._TAIL}"
+        native = MagicMock(side_effect=ValueError(f"{url!r} then {url} then {url!r}"))
+        on_fallback, options = MagicMock(), ExtractOptions()
+        with (
+            patch.dict(HOST_RULES, {"www.known.example": HostRule(mode, native if mode == "custom" else None)}),
+            patch("alt_ani_core.extract.jwplayer.resolve", native),
+            patch("alt_ani_core.extract.ytdlp_resolver.resolve", side_effect=ValueError(url)) as ytdlp,
+            pytest.raises(NoStreamError) as exc_info,
+        ):
+            resolve(url, _REFERER, transport=_TRANSPORT, options=options, on_fallback=on_fallback)
+
+        host = "www.known.example"
+        on_fallback.assert_called_once_with("extractor_fallback", host, f"ValueError: {host} then {host} then {host}")
+        assert str(exc_info.value) == MESSAGES["extract"]["all_failed"].format(host=host)
+        native.assert_called_once_with(url, _REFERER, _TRANSPORT)
+        ytdlp.assert_called_once_with(url, _REFERER, options)
+
+    def test_ytdlp_rule_shows_the_host_only(self):
+        url = f"https://www.cda.pl{self._TAIL}"
+        on_fallback = MagicMock()
+        with (
+            patch("alt_ani_core.extract.ytdlp_resolver.resolve", side_effect=ValueError(f"no formats in {url!r}")) as ytdlp,
+            pytest.raises(NoStreamError) as exc_info,
+        ):
+            resolve(url, _REFERER, transport=_TRANSPORT, on_fallback=on_fallback)
+        assert str(exc_info.value) == MESSAGES["extract"]["ytdlp_failed"].format(
+            host="www.cda.pl", exc="ValueError: no formats in www.cda.pl"
+        )
+        ytdlp.assert_called_once_with(url, _REFERER, None)
+        on_fallback.assert_not_called()
+
+    def test_empty_embed_url_is_not_used_as_a_pattern(self):
+        assert _exc_text(ValueError("no route"), "", "unknown-host") == "ValueError: no route"
+
+
 @pytest.mark.unit
 class TestMp4uploadRelativeSource:
     _URL = "https://www.mp4upload.com/embed-abc.html?in=EMBED_SECRET"

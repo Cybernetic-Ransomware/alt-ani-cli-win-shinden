@@ -1,6 +1,6 @@
 import pytest
 
-from alt_ani_core.redaction import REDACTED, redact_header_value, redact_headers, redact_text
+from alt_ani_core.redaction import REDACTED, display_host, redact_header_value, redact_headers, redact_text
 
 
 @pytest.mark.unit
@@ -154,3 +154,51 @@ class TestRedactHeaders:
         out = redact_headers(headers)
         assert out == {"Cookie": REDACTED, "Referer": f"https://h/e?t={REDACTED}"}
         assert headers == {"Cookie": "s=1", "Referer": "https://h/e?t=2"}
+
+
+@pytest.mark.unit
+class TestDisplayHost:
+    @pytest.mark.parametrize(
+        ("url", "host"),
+        [
+            ("https://player.example/e/PATH?sig=QUERY&BARE#FRAG", "player.example"),
+            ("https://player.example?BARE", "player.example"),
+            ("https://player.example#FRAG", "player.example"),
+            ("HTTPS://WWW.Player.Example/e/1", "www.player.example"),
+            ("http://player.example:8443/e/1", "player.example"),
+            ("https://192.0.2.7:8443/e/1", "192.0.2.7"),
+            ("https://[2001:DB8::1]:8443/e/1", "2001:db8::1"),
+            ("https://USER@player.example/e/1", "player.example"),
+            ("https://USER:PASS@player.example:8443/e/1", "player.example"),
+            ("https://USER:PA@SS@player.example/e/1", "player.example"),
+            ("https://USER:PA%40SS@player.example/e/1", "player.example"),
+            ("https://USER:PASS@[2001:db8::1]:8443/e/1", "2001:db8::1"),
+        ],
+    )
+    def test_only_the_hostname_is_shown(self, url, host):
+        assert display_host(url) == host
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "",
+            "not a url",
+            "/e/PATH",
+            "player.example/e/PATH",
+            "//player.example/e/PATH",
+            "ftp://player.example/PATH",
+            "https:///e/PATH",
+            "https://USER:PASS@/e/PATH",
+            "https://[2001:db8::1/e/PATH",
+            "https://player.example:PORT/e/PATH",
+            "https://player.example:99999/e/PATH",
+            "https://USER:PA/SS@player.example/e/PATH",
+            "https://player.example\\PATH",
+            "https://player.example&sig=QUERY/e/PATH",
+            "https://USER%40player.example/e/PATH",
+            None,
+            7,
+        ],
+    )
+    def test_anything_without_a_certain_host_gets_the_placeholder(self, url):
+        assert display_host(url) == "unknown-host"

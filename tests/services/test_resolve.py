@@ -896,14 +896,14 @@ class TestRefusedDispatchedStream:
 
 @pytest.mark.unit
 class TestRedaction:
-    def test_events_redact_query_values_while_the_extractor_gets_the_real_url(self, session, embed_seam, extract_seam, sink):
+    def test_events_show_the_embed_host_while_the_extractor_gets_the_real_url(self, session, embed_seam, extract_seam, sink):
         embed_seam.return_value = EmbedURL(url="https://vidawra.cc/e/abc123?t=EMBED_SECRET", referer="https://shinden.pl/")
         extract_seam.side_effect = NoStreamError("all extractors failed: https://cdn.example/master.m3u8?token=SECRET")
 
         with pytest.raises(SourcesExhaustedError) as exc_info:
             session.resolve(_PLAYER)
 
-        assert sink.of(EmbedResolved) == [EmbedResolved(redacted_url="https://vidawra.cc/e/abc123?t=<redacted>")]
+        assert sink.of(EmbedResolved) == [EmbedResolved(redacted_url="vidawra.cc")]
         failed = sink.of(SourceAttemptFailed)
         assert len(failed) == 1
         assert (failed[0].player, failed[0].episode) == ("Default", 1.0)
@@ -911,6 +911,54 @@ class TestRedaction:
         assert "SECRET" not in repr(sink.events)
         assert "SECRET" not in repr(exc_info.value) + str(exc_info.value) + repr(exc_info.value.attempts)
         assert extract_seam.call_args.args[0] == "https://vidawra.cc/e/abc123?t=EMBED_SECRET"
+
+    def test_embed_secrets_stay_out_of_events_and_the_log_on_failure_and_success(
+        self, opened, transport, embed_seam, sink, tmp_path, monkeypatch
+    ):
+        tail = "SECRET:SECRET@{host}:8443/e/SECRET?sig=SECRET&SECRET#SECRET"
+        embed_a, embed_b = (
+            EmbedURL(url="https://" + tail.format(host=host), referer="https://shinden.pl/")
+            for host in ("www.hosta.example", "hostb.example")
+        )
+        _engine, session = opened()
+        embed_seam.side_effect = _embeds({"a1": embed_a, "b1": embed_b})
+        transport.route(embed_a.url, "")
+        transport.route(embed_b.url, "")
+        extract_info = MagicMock(side_effect=[{}, {"url": "https://cdn.example/v.mp4"}])
+        monkeypatch.setattr(YoutubeDL, "extract_info", extract_info)
+        log = diagnostics.configure(tmp_path / "diag")
+
+        resolved = session.resolve(_PLAYER_A, candidates=[_PLAYER_A, _PLAYER_B], policy=WALK)
+
+        assert (resolved.source, resolved.embed) == (_PLAYER_B, embed_b)
+        assert [c.args[0] for c in extract_info.call_args_list] == [embed_a.url, embed_b.url]
+        assert [e.redacted_url for e in sink.of(EmbedResolved)] == ["www.hosta.example", "hostb.example"]
+        assert [(e.kind, e.host) for e in sink.of(ExtractorFallback)] == [
+            ("jwplayer_fallback", "www.hosta.example"),
+            ("jwplayer_fallback", "hostb.example"),
+        ]
+        (failed,) = sink.of(SourceAttemptFailed)
+        assert "www.hosta.example" in failed.redacted_text
+        written = log.read_text(encoding="utf-8")
+        assert "host=hosta.example ok=False" in written and "host=hostb.example ok=True" in written
+        shown = (written + repr(sink.events)).lower()
+        assert "secret" not in shown and "8443" not in shown
+
+    def test_refreshed_embed_is_reported_by_its_own_host(self, session, embed_seam, extract_seam, sink):
+        stale = EmbedURL(url="https://hosta.example/e/STALE_SECRET?STALE_SECRET", referer="https://shinden.pl/")
+        fresh = EmbedURL(url="https://hostb.example/e/FRESH_SECRET#FRESH_SECRET", referer="https://shinden.pl/")
+        _prime_cache(session, embed_seam, _PLAYER, stale)
+        embed_seam.return_value = fresh
+        extract_seam.side_effect = [NoStreamError("stale"), make_stream()]
+
+        assert session.resolve(_PLAYER).embed == fresh
+
+        assert sink.of(EmbedResolved) == [
+            EmbedResolved(redacted_url="hosta.example"),
+            EmbedResolved(redacted_url="hostb.example"),
+        ]
+        assert [c.args[0] for c in extract_seam.call_args_list] == [stale.url, fresh.url]
+        assert "SECRET" not in repr(sink.events)
 
     def test_a_redirect_target_stays_out_of_errors_events_and_the_log(
         self, opened, transport, embed_seam, sink, tmp_path, monkeypatch
