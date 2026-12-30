@@ -844,6 +844,57 @@ class TestRefusedYtdlpStreamUrl:
 
 
 @pytest.mark.unit
+class TestRefusedDispatchedStream:
+    _STREAM = make_stream(
+        qualities={
+            "480p": "https://cdn.example/480.mp4",
+            "1080p": "https://USER_SECRET:PASS_SECRET@cdn.example/1080.mp4?t=QUERY_SECRET",
+        }
+    )
+
+    @pytest.fixture
+    def ytdlp(self, embed_seam, transport, monkeypatch):
+        embed_a = EmbedURL(url="https://hosta.example/e/a1", referer="https://shinden.pl/")
+        embed_b = EmbedURL(url="https://playmate.to/embed/b1", referer="https://shinden.pl/")
+        embed_seam.side_effect = _embeds({"a1": embed_a, "b1": embed_b})
+        transport.route("https://playmate.to/", '{"sx": "https://cdn.example/hls/b/master.txt"}')
+        monkeypatch.setitem(extract.HOST_RULES, "hosta.example", extract.HostRule("custom", lambda *_args: self._STREAM))
+        mock = MagicMock(name="ytdlp")
+        monkeypatch.setattr(extract.ytdlp_resolver, "resolve", mock)
+        return mock
+
+    def test_walk_moves_on_when_only_a_secondary_variant_is_refused(self, opened, ytdlp, diag_events, sink):
+        ytdlp.side_effect = ExtractError("Unsupported URL", "unsupported_host")
+        engine, session = opened()
+
+        resolved = session.resolve(_PLAYER_A, candidates=[_PLAYER_A, _PLAYER_B], policy=WALK)
+
+        assert (resolved.source, resolved.stream.default.url) == (_PLAYER_B, "https://cdn.example/hls/b/master.txt")
+        ytdlp.assert_called_once()
+        assert engine.health.state("hosta.example") is HostState.UNKNOWN
+        assert [(f["host"], f["to_state"]) for e, f in diag_events if e == "host_health"] == [("playmate.to", "healthy")]
+        first, second = [fields for event, fields in diag_events if event == "resolve_result"]
+        assert (first["host"], first["ok"], second["host"], second["ok"]) == ("hosta.example", False, "playmate.to", True)
+        assert (first["layer"], first["category"], first["fallback_category"]) == (
+            "custom",
+            "no_stream_url",
+            "unsupported_host",
+        )
+        assert "SECRET" not in repr(diag_events) + repr(sink.events)
+
+    def test_working_fallback_is_a_success_of_the_same_source(self, opened, ytdlp, diag_events):
+        ytdlp.return_value = make_stream()
+        engine, session = opened()
+
+        resolved = session.resolve(_PLAYER_A, candidates=[_PLAYER_A, _PLAYER_B], policy=WALK)
+
+        assert (resolved.source, resolved.stream) == (_PLAYER_A, ytdlp.return_value)
+        assert engine.health.state("hosta.example") is HostState.HEALTHY
+        (result,) = [fields for event, fields in diag_events if event == "resolve_result"]
+        assert (result["ok"], result["used_fallback"]) == (True, True)
+
+
+@pytest.mark.unit
 class TestRedaction:
     def test_events_redact_query_values_while_the_extractor_gets_the_real_url(self, session, embed_seam, extract_seam, sink):
         embed_seam.return_value = EmbedURL(url="https://vidawra.cc/e/abc123?t=EMBED_SECRET", referer="https://shinden.pl/")

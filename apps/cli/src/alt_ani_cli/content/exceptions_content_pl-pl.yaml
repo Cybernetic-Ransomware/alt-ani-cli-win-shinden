@@ -35,6 +35,7 @@ extract:
   ytdlp_failed: "yt-dlp nie mógł wyodrębnić strumienia z {host}: {exc}"
   all_failed: "Wszystkie ekstraktory zawiodły dla {host}"
   all_failed_exc: "Wszystkie ekstraktory zawiodły dla {host}: {exc}"
+  invalid_stream_url: "Ekstraktor zwrócił nieprawidłowy URL strumienia."
 
 dood:
   bad_base_url: "dood: nie można sparsować bazowego URL z {embed_url}"

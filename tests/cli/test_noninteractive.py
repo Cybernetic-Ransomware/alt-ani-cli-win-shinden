@@ -1066,6 +1066,47 @@ class TestMainDownloadRefusedFlyfStream:
 
 
 @pytest.mark.unit
+class TestMainDownloadRefusedDispatchedStream:
+    """The resolver itself returns the broken address, so only the dispatcher stands between it and the downloader."""
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://[2001:db8::1",
+            "https://USER_SECRET:PASS_SECRET@[2001:db8::1:PORT_SECRET/PATH_SECRET?t=QUERY_SECRET#FRAGMENT_SECRET",
+        ],
+        ids=["broken-ipv6", "secrets"],
+    )
+    def test_never_reaches_the_downloader(self, url, site, run_main, console, cli_paths, capsys, diag_log):
+        site.series([_EP1])
+        site.embed("11", "https://www.cda.pl/video/abc")
+        site.episode(_EP1, [_PLAYER_A])
+        with (
+            patch("alt_ani_core.extract.ytdlp_resolver.resolve", return_value=make_stream(url)) as ytdlp,
+            patch("alt_ani_core.download.run", wraps=download.run) as downloader,
+            patch("alt_ani_cli.player.runner.play") as play,
+        ):
+            result = run_main(["--url", SERIES_URL, "-d", "-e", "1"])
+
+        assert result.code is None
+        ytdlp.assert_called_once()
+        downloader.assert_not_called()
+        play.assert_not_called()
+        assert console.of("warn")[-1] == "Żaden player nie zadziałał dla odcinka 1 — pomijam."
+        assert console.of("success") == []
+        assert not cli_paths.downloads_dir.exists()
+        assert _watch_history(cli_paths) == []
+        assert SqliteHistory(cli_paths.history_db).download_entries() == []
+
+        captured, log = capsys.readouterr(), diag_log()
+        (resolved,) = [line for line in log.splitlines() if "event=resolve_result" in line]
+        assert {"ok=False", "layer=ytdlp", "category=no_stream_url"} <= set(resolved.split())
+        assert "event=host_health" not in log
+        shown = captured.out + captured.err + console.text + log
+        assert [text for text in ("Traceback", "SECRET", "2001:db8", "Pobieranie:") if text in shown] == []
+
+
+@pytest.mark.unit
 class TestMainTransportErrorOutsideXhr:
     def test_episode_page_timeout_exits_1_without_traceback(self, site, transport, run_main, console, capsys, actions):
         site.series([_EP1])
