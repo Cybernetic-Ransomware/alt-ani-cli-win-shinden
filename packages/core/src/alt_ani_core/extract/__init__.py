@@ -20,11 +20,12 @@ from alt_ani_core.extract import (
     vidara,
     ytdlp_resolver,
 )
-from alt_ani_core.extract.common import FinalExtractError, Stream
+from alt_ani_core.extract.common import CATEGORY_NO_STREAM_URL, ExtractError, FinalExtractError, Stream
 from alt_ani_core.messages import MESSAGES as EXCEPTIONS
 from alt_ani_core.models import ExtractionFailure
 from alt_ani_core.redaction import redact_text
 from alt_ani_core.rules.failure import classify_exception, http_status_of
+from alt_ani_core.rules.stream_url import is_stream_url
 from alt_ani_core.transport.api import Transport
 
 # ebd.cda.pl/800x450/{id} → yt-dlp does not understand the embed URL; rewrite to www.cda.pl/video/{id}
@@ -186,6 +187,13 @@ def _failed(
     return err
 
 
+def _validated_stream(stream: Stream) -> Stream:
+    """One bad variant refuses the whole result: dropping it here would hide a resolver that broke its contract."""
+    if not all(is_stream_url(variant.url) for variant in stream.variants):
+        raise ExtractError(EXCEPTIONS["extract"]["invalid_stream_url"], CATEGORY_NO_STREAM_URL)
+    return stream
+
+
 def resolve(
     embed_url: str,
     referer: str,
@@ -221,7 +229,7 @@ def resolve(
 
     if rule is not None and rule.mode == "ytdlp":
         try:
-            return ytdlp_resolver.resolve(embed_url, referer, options)
+            return _validated_stream(ytdlp_resolver.resolve(embed_url, referer, options))
         except Exception as exc:
             err = NoStreamError(EXCEPTIONS["extract"]["ytdlp_failed"].format(host=host, exc=_exc_text(exc, embed_url, host)))
             raise _failed(err, layer="ytdlp", cause=exc) from exc
@@ -230,7 +238,7 @@ def resolve(
         resolver = rule.resolver or jwplayer.resolve
         layer = "custom" if rule.resolver else "jwplayer"
         try:
-            return resolver(embed_url, referer, transport)
+            return _validated_stream(resolver(embed_url, referer, transport))
         except FinalExtractError as exc:
             ensure_live()
             raise _failed(NoStreamError(redact_text(exc)), layer=layer, cause=exc) from exc
@@ -244,7 +252,7 @@ def resolve(
 
         # outside the except block: yt-dlp records sys.exc_info() as the cause of its own errors
         try:
-            return ytdlp_resolver.resolve(embed_url, referer, options)
+            return _validated_stream(ytdlp_resolver.resolve(embed_url, referer, options))
         except Exception as exc:
             err = NoStreamError(EXCEPTIONS["extract"]["all_failed"].format(host=host))
             raise _failed(err, layer=layer, cause=native_exc, fallback_layer="ytdlp", fallback_cause=exc) from native_exc
@@ -253,7 +261,7 @@ def resolve(
     # then fall back to yt-dlp (1500+ supported sites).
     jwplayer_exc: Exception | None = None
     try:
-        return jwplayer.resolve(embed_url, referer, transport)
+        return _validated_stream(jwplayer.resolve(embed_url, referer, transport))
     except Exception as exc:
         jwplayer_exc = exc
         ensure_live()
@@ -262,7 +270,7 @@ def resolve(
         ensure_live()
 
     try:
-        return ytdlp_resolver.resolve(embed_url, referer, options)
+        return _validated_stream(ytdlp_resolver.resolve(embed_url, referer, options))
     except Exception as exc:
         err = NoStreamError(EXCEPTIONS["extract"]["all_failed_exc"].format(host=host, exc=_exc_text(exc, embed_url, host)))
         raise _failed(err, layer="jwplayer", cause=jwplayer_exc or exc, fallback_layer="ytdlp", fallback_cause=exc) from exc

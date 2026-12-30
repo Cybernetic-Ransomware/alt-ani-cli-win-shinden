@@ -46,6 +46,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "ytdlp_failed": "yt-dlp could not extract stream from {host}: {exc}",
         "all_failed": "All extractors failed for {host}",
         "all_failed_exc": "All extractors failed for {host}: {exc}",
+        "invalid_stream_url": "The extractor returned an invalid stream URL.",
     },
     "dood": {
         "bad_base_url": "dood: cannot parse base URL from {embed_url}",

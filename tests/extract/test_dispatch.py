@@ -38,7 +38,7 @@ from alt_ani_core.extract import (
 )
 from alt_ani_core.extract.common import CATEGORY_NO_STREAM_URL, CATEGORY_PARSER_DRIFT, ExtractError, FinalExtractError
 from alt_ani_core.messages import MESSAGES
-from alt_ani_core.models import ExtractionFailure, StreamProtocol
+from alt_ani_core.models import ExtractionFailure, Stream, StreamProtocol, StreamVariant
 from alt_ani_core.testing import FakeResponse, FakeTransport, make_stream
 from alt_ani_core.transport.api import EXTRACTOR_PROFILE, DecodeError, HttpStatusError, NetworkError, TransportTimeout
 
@@ -1269,6 +1269,217 @@ class TestYtdlpStreamUrlContract:
             label: f"https://unknownhost.example/hls/{name}" for label, name in expected.items()
         }
         assert stream.default.label == list(expected)[-1]
+
+
+_GOOD_URL = "https://cdn.example/480.mp4"
+_REFUSED_URL = "https://USER_SECRET:PASS_SECRET@cdn.example:PORT_SECRET/PATH_SECRET.mp4?t=QUERY_SECRET#FRAGMENT_SECRET"
+
+
+def _variants(*urls: object, default: int = 0) -> Stream:
+    variants = tuple(StreamVariant(url, StreamProtocol.PROGRESSIVE, label=f"{i}p") for i, url in enumerate(urls, 1))
+    return Stream(variants, default_index=default)
+
+
+# the default variant is fine, so a check of the default alone lets this one through
+_REFUSED_STREAM = _variants(_GOOD_URL, _REFUSED_URL)
+
+_NATIVE_ROUTES = {
+    "custom": ("https://native.example/e/abc", "custom", "extractor_fallback"),
+    "jwplayer": ("https://streamwish.com/e/abc", "jwplayer", "extractor_fallback"),
+    "unknown-host": (_UNKNOWN_URL, "jwplayer", "jwplayer_fallback"),
+}
+
+
+@pytest.mark.unit
+class TestDispatchedStreamContract:
+    @pytest.fixture
+    def native(self, monkeypatch):
+        """Stands in for the custom resolver and JWPlayer alike; every route reaches exactly one of them."""
+        mock = MagicMock(name="native")
+        monkeypatch.setitem(HOST_RULES, "native.example", HostRule("custom", mock))
+        monkeypatch.setattr("alt_ani_core.extract.jwplayer.resolve", mock)
+        return mock
+
+    @pytest.fixture
+    def ytdlp(self, monkeypatch):
+        mock = MagicMock(name="ytdlp")
+        monkeypatch.setattr("alt_ani_core.extract.ytdlp_resolver.resolve", mock)
+        return mock
+
+    @pytest.mark.parametrize(
+        "stream",
+        [
+            pytest.param(_variants(_REFUSED_URL), id="only-variant"),
+            pytest.param(_variants(_GOOD_URL, _GOOD_URL, _REFUSED_URL), id="last-not-default"),
+            pytest.param(_variants(_REFUSED_URL, _GOOD_URL), id="default"),
+            pytest.param(_variants(_REFUSED_URL, _GOOD_URL, default=1), id="first-not-default"),
+            pytest.param(_variants(_GOOD_URL, _REFUSED_URL, _GOOD_URL), id="middle"),
+            pytest.param(_variants(_REFUSED_URL, _REFUSED_URL), id="all"),
+        ],
+    )
+    def test_one_refused_variant_fails_the_ytdlp_rule_without_fallback(self, native, ytdlp, stream):
+        ytdlp.return_value = stream
+        on_fallback = MagicMock()
+        with pytest.raises(NoStreamError) as exc_info:
+            resolve(_YTDLP_URL, _REFERER, transport=_TRANSPORT, on_fallback=on_fallback)
+        assert exc_info.value.failure == ExtractionFailure(layer="ytdlp", category=CATEGORY_NO_STREAM_URL)
+        ytdlp.assert_called_once()
+        native.assert_not_called()
+        on_fallback.assert_not_called()
+        self._assert_nothing_leaked(exc_info.value)
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            pytest.param("", id="empty"),
+            pytest.param("/media/video.mp4", id="relative"),
+            pytest.param("//cdn.example/video.mp4", id="no-scheme"),
+            pytest.param("--script=synthetic", id="player-option"),
+            pytest.param("file:///tmp/example", id="file"),
+            pytest.param("ftp://cdn.example/video.mp4", id="ftp"),
+            pytest.param("https://cdn.example:0/video.mp4", id="port-zero"),
+            pytest.param("https://cdn.example:/video.mp4", id="port-empty"),
+            pytest.param("https://cdn.example:INVALID/video.mp4", id="port-not-a-number"),
+            pytest.param("https://user:password@cdn.example/video.mp4", id="login"),
+            pytest.param("https://[2001:db8::1", id="broken-ipv6"),
+            pytest.param("https://cdn.example/a b.mp4", id="raw-space"),
+            pytest.param("https://cdn.example/a\x00b.mp4", id="control-character"),
+            pytest.param(None, id="not-a-string"),
+        ],
+    )
+    def test_unusable_address_is_refused(self, ytdlp, url):
+        ytdlp.return_value = _variants(_GOOD_URL, url)
+        with pytest.raises(NoStreamError) as exc_info:
+            resolve(_YTDLP_URL, _REFERER, transport=_TRANSPORT)
+        assert exc_info.value.failure.category == CATEGORY_NO_STREAM_URL
+
+    @pytest.mark.parametrize("route", [*_NATIVE_ROUTES, "ytdlp-only"])
+    def test_usable_stream_is_returned_as_the_same_object(self, native, ytdlp, route):
+        urls = (
+            "http://cdn.example/video",
+            "HTTPS://CDN.example/a//b%2Fc%20d/index.m3u8?sig=A%2Fb%3D+x&a=1&a=2#part",
+            "https://[2001:db8::1]:8443/manifest.mpd",
+        )
+        stream = Stream(
+            tuple(StreamVariant(u, p, {"Referer": u}, p.value) for u, p in zip(urls, reversed(StreamProtocol), strict=True)),
+            default_index=2,
+        )
+        used, unused = (ytdlp, native) if route == "ytdlp-only" else (native, ytdlp)
+        used.return_value = stream
+        on_fallback = MagicMock()
+        url = _YTDLP_URL if route == "ytdlp-only" else _NATIVE_ROUTES[route][0]
+
+        assert resolve(url, _REFERER, transport=_TRANSPORT, on_fallback=on_fallback) is stream
+        assert tuple(v.url for v in stream.variants) == urls
+        used.assert_called_once()
+        unused.assert_not_called()
+        on_fallback.assert_not_called()
+
+    @pytest.mark.parametrize(("url", "layer", "event"), _NATIVE_ROUTES.values(), ids=_NATIVE_ROUTES)
+    def test_refused_native_stream_falls_back_once(self, native, ytdlp, url, layer, event):
+        native.return_value, ytdlp.return_value = _REFUSED_STREAM, _STREAM
+        on_fallback, options = MagicMock(), ExtractOptions()
+
+        assert resolve(url, _REFERER, transport=_TRANSPORT, options=options, on_fallback=on_fallback) is _STREAM
+        native.assert_called_once()
+        ytdlp.assert_called_once_with(url, _REFERER, options)
+        on_fallback.assert_called_once_with(
+            event, url.split("/")[2], f"ExtractError: {MESSAGES['extract']['invalid_stream_url']}"
+        )
+
+    @pytest.mark.parametrize(
+        ("primary", "fallback", "category", "http_status", "fallback_category"),
+        [
+            pytest.param(
+                _REFUSED_STREAM,
+                ExtractError("Unsupported URL", "unsupported_host"),
+                CATEGORY_NO_STREAM_URL,
+                None,
+                "unsupported_host",
+                id="refused-then-error",
+            ),
+            pytest.param(
+                _REFUSED_STREAM, _REFUSED_STREAM, CATEGORY_NO_STREAM_URL, None, CATEGORY_NO_STREAM_URL, id="both-refused"
+            ),
+            pytest.param(
+                ExtractError("no url", CATEGORY_PARSER_DRIFT),
+                _REFUSED_STREAM,
+                CATEGORY_PARSER_DRIFT,
+                None,
+                CATEGORY_NO_STREAM_URL,
+                id="parser-drift-then-refused",
+            ),
+            pytest.param(
+                HttpStatusError(404), _REFUSED_STREAM, "http_error", 404, CATEGORY_NO_STREAM_URL, id="http-404-then-refused"
+            ),
+        ],
+    )
+    @pytest.mark.parametrize(("url", "layer", "event"), _NATIVE_ROUTES.values(), ids=_NATIVE_ROUTES)
+    def test_both_causes_are_kept_when_the_fallback_fails(
+        self, native, ytdlp, url, layer, event, primary, fallback, category, http_status, fallback_category
+    ):
+        native.side_effect, ytdlp.side_effect = [primary], [fallback]
+        on_fallback = MagicMock()
+        with pytest.raises(NoStreamError) as exc_info:
+            resolve(url, _REFERER, transport=_TRANSPORT, on_fallback=on_fallback)
+        assert exc_info.value.failure == ExtractionFailure(
+            layer=layer,
+            category=category,
+            http_status=http_status,
+            used_fallback=True,
+            fallback_layer="ytdlp",
+            fallback_category=fallback_category,
+        )
+        native.assert_called_once()
+        ytdlp.assert_called_once()
+        assert [c.args[0] for c in on_fallback.call_args_list] == [event]
+        self._assert_nothing_leaked(exc_info.value, on_fallback)
+
+    @pytest.mark.parametrize(("url", "layer", "event"), _NATIVE_ROUTES.values(), ids=_NATIVE_ROUTES)
+    def test_real_ytdlp_does_not_take_over_the_refusal_as_its_cause(self, native, url, layer, event):
+        native.return_value = _REFUSED_STREAM
+        page = b"<html><head><title>Sample</title></head><body></body></html>"
+        with _ytdlp_serves({url: page}, []), pytest.raises(NoStreamError) as exc_info:
+            resolve(url, _REFERER, transport=_TRANSPORT)
+        assert exc_info.value.failure.category == CATEGORY_NO_STREAM_URL
+        assert exc_info.value.failure.fallback_category == "unsupported_host"
+
+    @pytest.mark.parametrize("interrupt", [OperationCancelled, StaleSessionError])
+    @pytest.mark.parametrize("during_callback", [False, True], ids=["in-resolver", "in-callback"])
+    @pytest.mark.parametrize(("url", "layer", "event"), _NATIVE_ROUTES.values(), ids=_NATIVE_ROUTES)
+    def test_interrupt_wins_over_a_refused_stream(self, native, ytdlp, url, layer, event, during_callback, interrupt):
+        cancel, retired = CancelToken(), []
+
+        def _interrupt(*_args):
+            if interrupt is OperationCancelled:
+                cancel.cancel()
+            else:
+                retired.append(True)
+            return _REFUSED_STREAM
+
+        def _check():
+            if retired:
+                raise StaleSessionError()
+
+        native.return_value = _REFUSED_STREAM
+        on_fallback = MagicMock()
+        (on_fallback if during_callback else native).side_effect = _interrupt
+        with pytest.raises(interrupt):
+            resolve(url, _REFERER, transport=_TRANSPORT, on_fallback=on_fallback, cancel=cancel, check=_check)
+        assert on_fallback.call_count == during_callback
+        ytdlp.assert_not_called()
+
+    @staticmethod
+    def _assert_nothing_leaked(exc: BaseException, on_fallback: MagicMock | None = None) -> None:
+        shown, pending, seen = repr(on_fallback and on_fallback.call_args_list), [exc], []
+        while pending:
+            current = pending.pop()
+            if current is None or current in seen:
+                continue
+            seen.append(current)
+            pending += [current.__cause__, current.__context__]
+            shown += f"{current}{current!r}{current.args!r}" + "".join(traceback.format_exception(current))
+        assert "SECRET" not in shown and "cdn.example" not in shown
 
 
 @pytest.mark.unit
