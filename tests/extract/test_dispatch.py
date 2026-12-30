@@ -14,6 +14,7 @@ from yt_dlp.networking.exceptions import TransportError as YtdlpTransportError
 
 from alt_ani_core.cancel import CancelToken
 from alt_ani_core.config import USER_AGENT, ExtractOptions
+from alt_ani_core.diagnostics import host_of_url
 from alt_ani_core.errors import (
     JavaScriptRequiredError,
     NoStreamError,
@@ -547,7 +548,10 @@ class TestRoutingByHostname:
             ("https://www.mp4upload.com:443/embed-x.html", "custom"),
             ("https://www.mp4upload.com:8443/embed-x.html", "custom"),
             ("HTTPS://WWW.MP4Upload.com:8443/Embed-X.html?sig=A%2Fb&x=1&x=2&bare#f", "custom"),
+            ("https://www.mp4upload.com.:8443/e/x?sig=A%2Fb&x=1&x=2&bare#f", "custom"),
             ("https://[2001:DB8::1]:8443/e/x", "custom"),
+            ("https://streamwish.com./e/x", "jwplayer"),
+            ("https://player.example./e/x", "jwplayer"),
             ("https://streamwish.com:8443/e/x", "jwplayer"),
             ("https://player.example:8443/e/x?sig=A%2Fb&x=1&x=2#f", "jwplayer"),
             ("https://player.example/@user/x?next=a@b", "jwplayer"),
@@ -564,7 +568,9 @@ class TestRoutingByHostname:
             other.assert_not_called()
         on_fallback.assert_not_called()
 
-    @pytest.mark.parametrize("authority", ["mega.nz", "mega.nz:443", "MEGA.nz:8443", "www.mega.nz:443"])
+    @pytest.mark.parametrize(
+        "authority", ["mega.nz", "mega.nz:443", "MEGA.nz:8443", "www.mega.nz:443", "mega.nz.", "MEGA.nz.:443"]
+    )
     def test_unsupported_host_is_refused_with_any_port(self, layers, authority):
         on_fallback = MagicMock()
         with pytest.raises(UnsupportedHostError) as exc_info:
@@ -581,6 +587,8 @@ class TestRoutingByHostname:
             ("https://ebd.cda.pl/800x450/abc12", "https://www.cda.pl/video/abc12"),
             ("https://ebd.cda.pl:443/800x450/abc12", "https://ebd.cda.pl:443/800x450/abc12"),
             ("https://ebd.cda.pl:8443/800x450/abc12", "https://ebd.cda.pl:8443/800x450/abc12"),
+            ("https://ebd.cda.pl./800x450/abc12", "https://ebd.cda.pl./800x450/abc12"),
+            ("https://ebd.cda.pl.:443/800x450/abc12", "https://ebd.cda.pl.:443/800x450/abc12"),
             ("https://www.cda.pl:8443/video/abc12", "https://www.cda.pl:8443/video/abc12"),
         ],
     )
@@ -588,6 +596,31 @@ class TestRoutingByHostname:
         assert resolve(url, _REFERER, transport=_TRANSPORT) is _STREAM
         layers["ytdlp"].assert_called_once_with(sent, _REFERER, None)
         layers["jwplayer"].assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("url", "layer", "event"),
+        [
+            ("https://www.mp4upload.com.:8443/e/x?sig=A%2Fb&x=1&x=2&bare#f", "custom", "extractor_fallback"),
+            ("https://streamwish.com./e/x", "jwplayer", "extractor_fallback"),
+            ("https://player.example./e/x", "jwplayer", "jwplayer_fallback"),
+        ],
+    )
+    def test_trailing_dot_keeps_the_fallback_kind_and_the_url(self, layers, url, layer, event):
+        layers[layer].side_effect = ValueError("no url")
+        on_fallback = MagicMock()
+        assert resolve(url, _REFERER, transport=_TRANSPORT, on_fallback=on_fallback) is _STREAM
+        assert [c.args[0] for c in on_fallback.call_args_list] == [event]
+        layers[layer].assert_called_once_with(url, _REFERER, _TRANSPORT)
+        layers["ytdlp"].assert_called_once_with(url, _REFERER, None)
+
+    def test_native_mp4upload_requests_the_address_with_its_trailing_dot(self):
+        url = "https://www.mp4upload.com.:8443/e/x?sig=A%2Fb&x=1&x=2&bare#f"
+        transport = FakeTransport().script("player.src('https://cdn.example/v.mp4')")
+        with patch("alt_ani_core.extract.ytdlp_resolver.resolve") as ytdlp:
+            stream = resolve(url, _REFERER, transport=transport)
+        assert stream.default.url == "https://cdn.example/v.mp4"
+        assert transport.urls == [url]
+        ytdlp.assert_not_called()
 
 
 _REFUSED_EMBEDS = {
@@ -634,6 +667,16 @@ class TestRefusedEmbedUrl:
         cancel.cancel()
         with pytest.raises(OperationCancelled):
             resolve(_REFUSED_EMBEDS["login"], _REFERER, transport=_TRANSPORT, cancel=cancel)
+
+
+@pytest.mark.unit
+class TestEveryHostRule:
+    @pytest.mark.parametrize("form", ["{h}", "{h}:443", "{h}:8443", "{h}.", "{H}.:443", "{h}.:8443"])
+    def test_port_case_and_trailing_dot_share_one_health_key_and_family(self, form):
+        for host in HOST_RULES:
+            plain = host_of_url(f"https://{host}/e/x")
+            key = host_of_url(f"https://{form.format(h=host, H=host.upper())}/e/x")
+            assert (key, resolver_family(key)) == (plain, resolver_family(host))
 
 
 @pytest.mark.unit

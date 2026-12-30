@@ -1014,6 +1014,30 @@ _REFUSED_SRC = {
 
 
 @pytest.mark.unit
+class TestTrailingDotHost:
+    @pytest.mark.parametrize("hosts", [("WWW.vidara.to.:8443", "vidara.to"), ("vidara.to", "www.vidara.to.")])
+    def test_both_spellings_share_one_health_state(self, session, engine, embed_seam, extract_seam, diag, sink, hosts):
+        first, second = (EmbedURL(url=f"https://{host}/e/1", referer="https://shinden.pl/") for host in hosts)
+        embed_seam.side_effect = _embeds({"a1": first, "b1": second})
+        dead = _no_stream(
+            layer="custom",
+            category="network_error",
+            used_fallback=True,
+            fallback_layer="ytdlp",
+            fallback_category="network_error",
+        )
+        extract_seam.side_effect = [dead, make_stream()]
+
+        resolved = session.resolve(_PLAYER_A, candidates=[_PLAYER_A, _PLAYER_B], policy=WALK)
+
+        assert resolved.embed == second
+        assert [c.args[0] for c in extract_seam.call_args_list] == [first.url, second.url]
+        assert sink.of(HostDeferred) == [HostDeferred(host="vidara.to")]
+        assert set(engine.health._hosts) == {"vidara.to"}
+        assert {(c.kwargs["host"], c.kwargs["resolver"]) for c in diag.host_health.call_args_list} == {("vidara.to", "vidara")}
+
+
+@pytest.mark.unit
 class TestRefusedIframe:
     """The iframe is parsed for real: only HTTP and the extractor are replaced."""
 
@@ -1071,21 +1095,49 @@ class TestRefusedIframe:
         assert session.probe_hosts([a, b]) is None
         assert set(session.known_sources) == {b.online_id}
 
-    def test_refused_refresh_of_a_cached_embed_is_not_extracted(self, show, refused, extract_seam, sink):
+    def test_refused_refresh_of_a_cached_embed_is_not_extracted(self, show, refused, extract_seam, sink, diag):
         engine, session, bodies = show
         a = session.sources[0]
         assert session.probe_hosts([a]) is None
         bodies[a.online_id] = refused
         extract_seam.side_effect = NoStreamError("stale")
 
-        with pytest.raises(SourcesExhaustedError):
+        with pytest.raises(SourcesExhaustedError) as exc_info:
             session.resolve(a)
 
+        assert [(x.source, x.host, x.error) for x in exc_info.value.attempts] == [(a, None, "ShindenXhrError")]
+        diag.resolve_result.assert_called_once()
+        args, kwargs = diag.resolve_result.call_args
+        assert args[:3] == (None, False, "ShindenXhrError")
+        assert (kwargs["stage"], kwargs["category"], kwargs["reason"]) == (
+            "player_show",
+            "no_stream_url",
+            "unexpected_iframe_src",
+        )
+        diag.host_health.assert_not_called()
         assert [c.args[0] for c in extract_seam.call_args_list] == [embed_url(a.online_id)]
         assert sink.of(EmbedResolved) == [EmbedResolved(redacted_url=embed_host(a.online_id))]
         assert session.known_sources[a.online_id].embed_url == embed_url(a.online_id)
         assert engine.health._hosts == {}
         assert "SECRET" not in repr(sink.events)
+
+    @pytest.mark.parametrize("works", [True, False])
+    def test_result_after_a_refresh_belongs_to_the_new_host(self, show, extract_seam, diag, works):
+        _engine, session, bodies = show
+        a = session.sources[0]
+        assert session.probe_hosts([a]) is None
+        bodies[a.online_id] = '<iframe src="https://fresh.example/e/1"></iframe>'
+        extract_seam.side_effect = [NoStreamError("stale"), make_stream() if works else NoStreamError("dead")]
+
+        if works:
+            session.resolve(a)
+        else:
+            with pytest.raises(SourcesExhaustedError) as exc_info:
+                session.resolve(a)
+            assert [x.host for x in exc_info.value.attempts] == ["fresh.example"]
+
+        diag.resolve_result.assert_called_once()
+        assert diag.resolve_result.call_args.args[:2] == ("fresh.example", works)
 
     @pytest.mark.parametrize("interrupt", ["cancelled", "stale"])
     def test_interrupted_operation_records_no_refusal(self, show, refused, extract_seam, transport, diag, sink, interrupt):

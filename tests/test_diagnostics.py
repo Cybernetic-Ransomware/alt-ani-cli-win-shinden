@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from alt_ani_core import diagnostics
+from alt_ani_core.redaction import display_host
 
 
 @pytest.fixture(autouse=True)
@@ -80,10 +81,34 @@ class TestHostOfUrl:
             "https://player.example:MARK/e",
             "https://[::1%25x&sig=MARK]/e",
             "https://[::1/MARK",
+            "https://player..MARK.example/e",
+            "https://www..MARK/e",
+            "https://player.example\tMARK/e",
+            "https://player.example\nMARK/e",
+            "https://player.example\rMARK/e",
+            "https://www./e",
+            "https://www/e",
         ],
     )
     def test_a_damaged_host_is_never_shown(self, url):
         assert diagnostics.host_of_url(url) == "unknown-host"
+
+    @pytest.mark.parametrize(
+        ("url", "host"),
+        [
+            ("https://odtwarzacz-żółty.example/e", "odtwarzacz-żółty.example"),
+            ("https://192.0.2.7:8443/e", "192.0.2.7"),
+            ("https://[2001:DB8::1]:8443/e", "2001:db8::1"),
+            ("https://player.example./e", "player.example"),
+            ("https://WWW.Player.example.:8443/e", "player.example"),
+        ],
+    )
+    def test_a_certain_host_is_reported(self, url, host):
+        assert diagnostics.host_of_url(url) == host
+
+    def test_a_login_is_dropped_from_both_labels(self):
+        url = "https://user:token@www.player.example:8443/e/x?sig=MARK"
+        assert (diagnostics.host_of_url(url), display_host(url)) == ("player.example", "www.player.example")
 
 
 @pytest.mark.unit

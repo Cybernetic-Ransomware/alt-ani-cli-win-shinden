@@ -368,6 +368,7 @@ class TestPlayerShowIframe:
             "//[bad/embed",
             "ftp://example.com/x",
             "https://user:pass@example.com/x",
+            "https://user:token@www.player.example:8443/e/x?sig=MARK",
             "//user@example.com/x",
             "https://@example.com/x",
             "https://example.com&amp;sig=x/e",
@@ -420,7 +421,9 @@ class TestPlayerShowIframe:
         assert (err.__cause__, err.__context__) == (None, None)
         assert "SECRETPATH" not in stop_message(err)
         assert "SECRETPATH" not in repr(diag_events)
-        assert "SECRETPATH" not in capsys.readouterr().out
+        captured = capsys.readouterr()
+        assert "WARN" in captured.err and "Example" in captured.err
+        assert "secretpath" not in (captured.out + captured.err).casefold()
 
 
 @pytest.mark.unit
