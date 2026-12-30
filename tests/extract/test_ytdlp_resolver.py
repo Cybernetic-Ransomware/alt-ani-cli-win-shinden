@@ -498,6 +498,221 @@ class TestHeadersNextToAnInvalidAddress:
         assert _resolve_info(info).default.headers["X-Marker"] == "top"
 
 
+def _movie(name: object, height: int | None = None, **fields) -> dict:
+    return _mp4(_url(name), height, **{"vcodec": "avc1", "acodec": "mp4a", **fields})
+
+
+def _silent(name: object, height: int | None = None, **fields) -> dict:
+    return _movie(name, height, **{"acodec": "none", **fields})
+
+
+def _no_stream(info: dict) -> None:
+    with _patch_ydl(info), pytest.raises(ExtractError) as exc_info:
+        resolve(_EMBED, _REFERER)
+    assert exc_info.value.category == "no_stream_url"
+    assert str(exc_info.value) == MESSAGES["ytdlp"]["no_url"].format(embed_url=repr(_EMBED))
+
+
+_UNKNOWN_CODECS = pytest.mark.parametrize("codecs", [{}, {"vcodec": None, "acodec": None}], ids=["absent", "none-value"])
+
+
+@pytest.mark.unit
+class TestIsolatedTracks:
+    def test_silent_best_quality_gives_way_to_a_film_with_sound(self):
+        video = _silent("v", 1080)
+        info = {"formats": [_AUDIO_TRACK, _movie("av", 360), video], "requested_formats": [video, _AUDIO_TRACK]}
+        stream = _resolve_info(info)
+        assert _labelled(stream) == {"360p": _url("av")}
+        assert {stream.select(quality).url for quality in ("best", "worst", "1080p")} == {_url("av")}
+
+    @pytest.mark.parametrize("silent_first", [True, False])
+    def test_silent_copy_of_a_quality_never_replaces_the_film(self, silent_first):
+        film = _movie("av", 720, http_headers={"X-Marker": "film"})
+        silent = _silent("v", 720, http_headers={"X-Marker": "silent"})
+        stream = _resolve_info({"formats": [silent, film] if silent_first else [film, silent]})
+        assert [(v.label, v.url, v.headers["X-Marker"]) for v in stream.variants] == [("720p", _url("av"), "film")]
+
+    def test_last_of_two_films_of_the_same_quality_wins_over_a_later_silent_one(self):
+        formats = [_movie("a", 720), _movie("b", 720), _silent("v", 720)]
+        assert _labelled(_resolve_info({"formats": formats})) == {"720p": _url("b")}
+
+    def test_selection_among_the_remaining_qualities(self):
+        formats = [_silent("v", 1080), _movie(720, 720), _movie(480, 480), _silent("low", 240)]
+        stream = _resolve_info({**formats[0], "formats": formats})
+        assert (stream.labels, stream.default_index) == (("720p", "480p"), 0)
+        picked = {quality: stream.select(quality).url for quality in ("best", "worst", "480p", "1080p", "240p")}
+        assert picked == {"best": _url(720), "worst": _url(480), "480p": _url(480), "1080p": _url(720), "240p": _url(720)}
+
+    @pytest.mark.parametrize("height", [None, 1080])
+    @pytest.mark.parametrize(
+        "tracks",
+        [[_silent("v")], [_AUDIO_TRACK], [_STORYBOARD], [_silent("v"), _AUDIO_TRACK]],
+        ids=["picture", "sound", "storyboard", "split"],
+    )
+    def test_tracks_alone_are_no_stream(self, tracks, height):
+        tracks = [{**track, "height": height} for track in tracks]
+        _no_stream({"formats": tracks})
+        _no_stream(tracks[0])
+        _no_stream({**tracks[0], "formats": tracks})
+
+    def test_film_without_height_is_picked_over_a_silent_quality(self):
+        stream = _resolve_info({**_silent("v", 1080), "formats": [_movie("av"), _silent("v", 1080)]})
+        assert [(v.label, v.url) for v in stream.variants] == [("", _url("av"))]
+
+    def test_film_at_the_top_level_is_picked_over_a_silent_quality(self):
+        stream = _resolve_info({**_movie("top"), "formats": [_movie("other"), _silent("v", 1080)]})
+        assert [(v.label, v.url) for v in stream.variants] == [("", _url("top"))]
+
+    @_UNKNOWN_CODECS
+    @pytest.mark.parametrize("track", [_silent("v"), {**_AUDIO_TRACK, "url": _url("v")}], ids=["picture", "sound"])
+    def test_copy_without_codecs_does_not_bring_a_track_back(self, track, codecs):
+        copy = _mp4(_url("v"), 1080, **codecs)
+        _no_stream({**copy, "formats": [track]})
+        _no_stream({**track, "formats": [copy]})
+        _no_stream({"formats": [track, copy]})
+        _no_stream({"requested_formats": [track], "formats": [copy]})
+
+    @pytest.mark.parametrize("formats", [[], [_silent("v", 1080), _AUDIO_TRACK]], ids=["requested-only", "listed"])
+    def test_merged_codecs_do_not_vouch_for_the_address_of_one_track(self, formats):
+        split = {"requested_formats": [_silent("v", 1080), _AUDIO_TRACK], "formats": formats}
+        _no_stream({**_movie("v", 1080), **split})
+        assert _resolve_info({**_movie("av", 1080), **split}).default.url == _url("av")
+
+    def test_requested_tracks_are_never_variants(self):
+        _no_stream({"requested_formats": [_movie("av", 720), _AUDIO_TRACK], "formats": []})
+
+    def test_address_is_compared_with_its_query(self):
+        film = {**_movie("v", 720), "url": _url("v") + "?itag=1"}
+        silent = {**_silent("v", 1080), "url": _url("v") + "?itag=2"}
+        assert _labelled(_resolve_info({"formats": [film, silent]})) == {"720p": film["url"]}
+
+    @_UNKNOWN_CODECS
+    def test_unknown_codecs_do_not_exclude_a_format(self, codecs):
+        formats = [_AUDIO_TRACK, _mp4(_url(480), 480, **codecs), _mp4(_url(720), 720, **codecs)]
+        stream = _resolve_info({"formats": formats, "requested_formats": [_AUDIO_TRACK]})
+        assert _labelled(stream) == {"480p": _url(480), "720p": _url(720)}
+        assert _resolve_info({**_mp4(_url("top"), **codecs), "formats": [_AUDIO_TRACK]}).default.url == _url("top")
+
+    @pytest.mark.parametrize("known", [{"vcodec": "avc1"}, {"acodec": "mp4a"}, {"acodec": "unknown_audio"}])
+    def test_partly_known_codecs_do_not_exclude_or_demote_a_format(self, known):
+        formats = [_movie(480, 480), _mp4(_url(720), 720, **known)]
+        assert _resolve_info({"formats": formats}).default.url == _url(720)
+
+    def test_html_and_invalid_addresses_are_still_dropped_next_to_tracks(self):
+        formats = [_AUDIO_TRACK, _movie(480, 480), _movie(720, 720), _silent("v", 1080), {**_HTML, "height": 1440}]
+        stream = _resolve_info({**_HTML, "formats": [*formats, _mp4(_BAD, 2160)]})
+        assert _labelled(stream) == {"480p": _url(480), "720p": _url(720)}
+        assert stream.default.label == "720p"
+
+    @pytest.mark.parametrize("height", [None, 480])
+    @pytest.mark.parametrize("own", [{"X-Marker": "film"}, None], ids=["own-headers", "no-headers"])
+    @pytest.mark.parametrize(
+        "top",
+        [_silent("v", 1080), _AUDIO_TRACK, {**_movie("v", 1080), "requested_formats": [_silent("v"), _AUDIO_TRACK]}],
+        ids=["picture", "sound", "merged"],
+    )
+    def test_headers_of_a_rejected_track_never_reach_the_film(self, top, own, height):
+        top = {**top, "http_headers": {"X-Marker": "track", "X-Track-Only": "1"}}
+        stream = _resolve_info({**top, "formats": [_movie("av", height, http_headers=own)]})
+        assert stream.default.url == _url("av")
+        assert stream.default.headers == {"Referer": _REFERER, "User-Agent": USER_AGENT, **(own or {})}
+
+    def test_merged_result_without_an_address_still_shares_its_headers(self):
+        info = {**_SPLIT, "http_headers": {"X-Marker": "common"}, "formats": [_movie("av", 480), _VIDEO_TRACK]}
+        assert _resolve_info(info).default.headers["X-Marker"] == "common"
+
+
+def _hls(name: str, **fields) -> dict:
+    return {"url": f"https://cdn.example/{name}.m3u8", "manifest_url": _MASTER, "protocol": "m3u8_native", **fields}
+
+
+_HLS_SOUND = _hls("audio", vcodec="none", acodec=None)
+_HLS_SILENT = _hls("1080", height=1080, vcodec="avc1", acodec="none")
+
+
+@pytest.mark.unit
+class TestIsolatedHlsTracks:
+    def test_master_does_not_stand_in_for_split_playlists(self):
+        split = [_HLS_SILENT, _HLS_SOUND]
+        _no_stream({"manifest_url": _MASTER, "protocol": "m3u8_native", "requested_formats": split, "formats": split})
+        _no_stream({"formats": [{**_HLS_SILENT, "url": None}, _HLS_SOUND]})
+
+    def test_playlist_with_sound_is_kept(self):
+        film = _hls("360", height=360, vcodec="avc1", acodec="mp4a")
+        stream = _resolve_info({"formats": [_HLS_SOUND, film, _HLS_SILENT]})
+        assert _labelled(stream) == {"360p": film["url"]}
+
+
+_MPD = "https://cdn.example/manifest?sig=1"
+
+
+def _dash(**fields) -> dict:
+    return {"url": _MPD, "manifest_url": _MPD, "protocol": "http_dash_segments", "ext": "mp4", **fields}
+
+
+_DASH_VIDEO = _dash(height=1080, vcodec="avc1", acodec="none")
+_DASH_AUDIO = _dash(ext="m4a", height=None, vcodec="none", acodec="mp4a")
+
+
+@pytest.mark.unit
+class TestWholeMpd:
+    @pytest.mark.parametrize(
+        "info",
+        [
+            {"formats": [_DASH_AUDIO, _DASH_VIDEO, _dash(height=720, vcodec="avc1", acodec="none")]},
+            {"formats": [_DASH_VIDEO, _dash(height=720)], "requested_formats": [_DASH_VIDEO, _DASH_AUDIO]},
+            {"formats": [{**_DASH_AUDIO, "url": _url("a")}, _DASH_VIDEO, _dash(height=720)]},
+            {"formats": [_DASH_AUDIO, _dash(height=1080), _dash(height=720)]},
+        ],
+        ids=["listed-sound", "requested-sound", "sound-in-its-own-file", "unknown-video-codec"],
+    )
+    def test_every_quality_of_a_document_with_sound_is_kept(self, info):
+        stream = _resolve_info(info)
+        assert _labelled(stream) == {"1080p": _MPD, "720p": _MPD}
+        assert (stream.default.label, stream.default.protocol, stream.default.container) == ("1080p", StreamProtocol.DASH, None)
+
+    def test_document_without_heights_is_kept_at_the_top_level(self):
+        video = {**_DASH_VIDEO, "height": None, "http_headers": {"X-Marker": "mpd"}}
+        stream = _resolve_info({**video, "formats": [_DASH_AUDIO, video]})
+        assert [(v.label, v.url, v.headers["X-Marker"]) for v in stream.variants] == [("", _MPD, "mpd")]
+
+    @pytest.mark.parametrize(
+        "formats",
+        [
+            [_DASH_VIDEO],
+            [_DASH_AUDIO],
+            [_DASH_VIDEO, _AUDIO_TRACK],
+            [_DASH_VIDEO, _dash(vcodec="none", acodec="none")],
+            [_DASH_VIDEO, {**_DASH_AUDIO, "url": f"{_MPD}0", "manifest_url": f"{_MPD}0"}],
+            [_DASH_AUDIO, {**_DASH_VIDEO, "url": _url("v"), "protocol": "https"}],
+            [_DASH_AUDIO, {**_DASH_VIDEO, "url": _url("v")}],
+            [_AUDIO_TRACK, {**_DASH_VIDEO, "url": "https://cdn.example/v.mpd", "manifest_url": None}],
+            [{**_DASH_AUDIO, "protocol": "ism"}, {**_DASH_VIDEO, "protocol": "ism"}],
+        ],
+        ids=[
+            "no-sound",
+            "sound-only",
+            "sound-from-elsewhere",
+            "storyboard-is-not-sound",
+            "sound-of-another-signed-document",
+            "video-in-its-own-file",
+            "dash-fragments-in-their-own-file",
+            "mpd-extension-only",
+            "smooth-streaming-manifest",
+        ],
+    )
+    def test_anything_less_than_a_document_with_sound_is_no_stream(self, formats):
+        _no_stream({"formats": formats})
+        _no_stream({**formats[-1], "formats": formats})
+
+    def test_copy_without_codecs_does_not_bring_back_a_sound_only_document(self):
+        _no_stream({**_dash(), "formats": [_DASH_AUDIO]})
+
+    def test_muxed_representation_survives_a_silent_one_in_the_same_document(self):
+        muxed = _dash(height=360, vcodec="avc1", acodec="mp4a")
+        assert _labelled(_resolve_info({"formats": [muxed, _DASH_VIDEO]})) == {"360p": _MPD}
+
+
 _NO_FORMATS = "No video formats found!"
 
 
