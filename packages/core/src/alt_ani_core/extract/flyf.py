@@ -38,7 +38,7 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
     """
     m = _EMBED_RE.match(embed_url)
     if not m:
-        raise ExtractError(EXCEPTIONS["flyf"]["bad_embed_url"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)
+        raise ExtractError(EXCEPTIONS["flyf"]["bad_embed_url"], CATEGORY_PARSER_DRIFT)
     token = m.group(2)
 
     headers = {
@@ -56,6 +56,6 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
 
     url = _raw_stream_url(data.get("url"), data.get("token")) if isinstance(data, dict) else None
     if url is None:
-        raise ExtractError(EXCEPTIONS["flyf"]["no_stream_url"].format(embed_url=repr(embed_url)), CATEGORY_NO_STREAM_URL)
+        raise ExtractError(EXCEPTIONS["flyf"]["no_stream_url"], CATEGORY_NO_STREAM_URL)
 
     return single_stream(url, {"Referer": embed_url, "User-Agent": USER_AGENT}, StreamProtocol.PROGRESSIVE)

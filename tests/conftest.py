@@ -145,6 +145,7 @@ _LEAK_MARKERS = (
     "EmbedNamedC5b",
     "EmbedBareC5b",
     "EmbedFragC5b",
+    "EMBED_SECRET",
     "final-c5.example",
     "UserC5b",
     "PassC5b",

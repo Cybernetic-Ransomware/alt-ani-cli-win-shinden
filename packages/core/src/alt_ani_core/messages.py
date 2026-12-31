@@ -50,39 +50,39 @@ MESSAGES: dict[str, dict[str, str]] = {
         "invalid_embed_url": "The embed page address is invalid — pick another player.",
     },
     "dood": {
-        "bad_base_url": "dood: cannot parse base URL from {embed_url}",
-        "no_pass_md5": "dood: no pass_md5 path found in {embed_url}",  # nosec B105
+        "bad_base_url": "dood: cannot parse base URL",
+        "no_pass_md5": "dood: no pass_md5 path found",  # nosec B105
         "embed_restricted": "dood: the host does not allow embedding this video on this domain — pick another player",
         "no_stream_url": "dood: no usable stream URL in the response",
     },
-    "jwplayer": {"no_video_url": "jwplayer extractor: cannot find video URL in {embed_url}"},
-    "mp4upload": {"no_video_url": "mp4upload: cannot find video URL in {embed_url}"},
-    "streamtape": {"no_token": "streamtape: cannot parse token from {embed_url}"},  # nosec B105
+    "jwplayer": {"no_video_url": "jwplayer extractor: cannot find video URL"},
+    "mp4upload": {"no_video_url": "mp4upload: cannot find video URL"},
+    "streamtape": {"no_token": "streamtape: cannot parse token"},  # nosec B105
     "streamcash": {
         "no_config": "streamcash: player configuration not found in the embed page",
         "bad_config": "streamcash: cannot decode the player configuration",
         "no_stream_url": "streamcash: no HLS source in the player configuration",
     },
     "vidara": {
-        "bad_embed_url": "vidara: cannot parse filecode from {embed_url}",
-        "no_stream_url": "vidara: no streaming_url in API response for {embed_url}",
+        "bad_embed_url": "vidara: cannot parse filecode",
+        "no_stream_url": "vidara: no streaming_url in API response",
     },
     "playmate": {
-        "bad_embed_url": "playmate: cannot parse filecode from {embed_url}",
-        "no_stream_url": "playmate: no sx URL in API response for {embed_url}",
+        "bad_embed_url": "playmate: cannot parse filecode",
+        "no_stream_url": "playmate: no sx URL in API response",
     },
     "uqload": {
-        "bad_embed_url": "uqload: cannot parse file code from {embed_url}",
-        "no_video_url": "uqload: cannot find video URL in unpacked response for {embed_url}",
+        "bad_embed_url": "uqload: cannot parse file code",
+        "no_video_url": "uqload: cannot find video URL in unpacked response",
     },
     "flyf": {
-        "bad_embed_url": "flyf: cannot parse token from {embed_url}",
-        "no_stream_url": "flyf: no playable url in streaming/assign response for {embed_url}",
+        "bad_embed_url": "flyf: cannot parse token",
+        "no_stream_url": "flyf: no playable url in streaming/assign response",
     },
     "lycoris": {
-        "bad_embed_url": "lycoris: cannot parse id/episode from {embed_url}",
-        "no_primary_source": "lycoris: no primarySource in API response for {embed_url}",
-        "no_stream_url": "lycoris: no playable URL in API response for {embed_url}",
+        "bad_embed_url": "lycoris: cannot parse id/episode",
+        "no_primary_source": "lycoris: no primarySource in API response",
+        "no_stream_url": "lycoris: no playable URL in API response",
     },
     "ytdlp": {
         "no_info": "yt-dlp returned no info",

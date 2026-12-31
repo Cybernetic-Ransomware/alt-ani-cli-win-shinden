@@ -138,7 +138,7 @@ class TestVidaraStreamUrlContract:
 
         exc = exc_info.value
         assert type(exc) is ExtractError and exc.category == "no_stream_url"
-        assert str(exc) == MESSAGES["vidara"]["no_stream_url"].format(embed_url=repr(_EMBED))
+        assert str(exc) == MESSAGES["vidara"]["no_stream_url"]
         assert exc.__cause__ is None and exc.__context__ is None
         assert "SECRET" not in repr(exc) + "".join(traceback.format_exception(exc))
         session.post.assert_called_once()

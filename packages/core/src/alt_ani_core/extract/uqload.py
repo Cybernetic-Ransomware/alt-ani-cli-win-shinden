@@ -20,7 +20,7 @@ _FILE_RE = re.compile(r'file\s*:\s*"([^"]+)"')
 def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
     m = _EMBED_RE.match(embed_url)
     if not m:
-        raise ExtractError(EXCEPTIONS["uqload"]["bad_embed_url"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)
+        raise ExtractError(EXCEPTIONS["uqload"]["bad_embed_url"], CATEGORY_PARSER_DRIFT)
     base, file_code = m.group(1), m.group(2)
 
     with transport.open(EXTRACTOR_PROFILE) as client:
@@ -38,6 +38,6 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
     m2 = _FILE_RE.search(html)
     url = normalize_stream_url(m2.group(1), resp.final_url) if m2 else None
     if not url:
-        raise ExtractError(EXCEPTIONS["uqload"]["no_video_url"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)
+        raise ExtractError(EXCEPTIONS["uqload"]["no_video_url"], CATEGORY_PARSER_DRIFT)
 
     return single_stream(url, {"Referer": embed_url, "User-Agent": USER_AGENT}, sniff_protocol(url))

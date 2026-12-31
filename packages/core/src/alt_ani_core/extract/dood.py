@@ -47,7 +47,7 @@ def _append_query(url: str, params: str) -> str:
 
 def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
     if not re.match(r"https?://[^/]+", embed_url):
-        raise ExtractError(EXCEPTIONS["dood"]["bad_base_url"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)
+        raise ExtractError(EXCEPTIONS["dood"]["bad_base_url"], CATEGORY_PARSER_DRIFT)
 
     with transport.open(EXTRACTOR_PROFILE) as client:
         resp = client.get(embed_url, headers={"Referer": referer, "User-Agent": USER_AGENT})
@@ -58,11 +58,11 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
 
         m_pass = _PASS_MD5_RE.search(html)
         if not m_pass:
-            raise ExtractError(EXCEPTIONS["dood"]["no_pass_md5"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)
+            raise ExtractError(EXCEPTIONS["dood"]["no_pass_md5"], CATEGORY_PARSER_DRIFT)
 
         origin = _http_origin(resp.final_url)
         if origin is None:
-            raise ExtractError(EXCEPTIONS["dood"]["bad_base_url"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)
+            raise ExtractError(EXCEPTIONS["dood"]["bad_base_url"], CATEGORY_PARSER_DRIFT)
 
         pass_url = f"{origin}/pass_md5/{m_pass.group(1)}"
         resp2 = client.get(

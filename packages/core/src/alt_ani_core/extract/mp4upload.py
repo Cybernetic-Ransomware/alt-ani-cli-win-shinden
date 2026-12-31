@@ -51,4 +51,4 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
         if is_stream_url(decoded):
             return single_stream(decoded, {"Referer": embed_url, "User-Agent": USER_AGENT}, sniff_protocol(decoded))
 
-    raise ExtractError(EXCEPTIONS["mp4upload"]["no_video_url"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)
+    raise ExtractError(EXCEPTIONS["mp4upload"]["no_video_url"], CATEGORY_PARSER_DRIFT)

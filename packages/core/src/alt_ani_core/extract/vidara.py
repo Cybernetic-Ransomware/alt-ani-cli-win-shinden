@@ -19,7 +19,7 @@ _EMBED_RE = re.compile(r"^(https?://[^/]+)/(?:e|d|f|v)/([A-Za-z0-9_-]+)")
 def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
     m = _EMBED_RE.match(embed_url)
     if not m:
-        raise ExtractError(EXCEPTIONS["vidara"]["bad_embed_url"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)
+        raise ExtractError(EXCEPTIONS["vidara"]["bad_embed_url"], CATEGORY_PARSER_DRIFT)
     base, filecode = m.group(1), m.group(2)
 
     with transport.open(EXTRACTOR_PROFILE) as client:
@@ -37,6 +37,6 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
 
     url = data.get("streaming_url") if isinstance(data, dict) else None
     if not is_stream_url(url):
-        raise ExtractError(EXCEPTIONS["vidara"]["no_stream_url"].format(embed_url=repr(embed_url)), CATEGORY_NO_STREAM_URL)
+        raise ExtractError(EXCEPTIONS["vidara"]["no_stream_url"], CATEGORY_NO_STREAM_URL)
 
     return single_stream(url, {"Referer": embed_url, "Origin": base, "User-Agent": USER_AGENT}, sniff_protocol(url))

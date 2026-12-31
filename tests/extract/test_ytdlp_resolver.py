@@ -1231,7 +1231,9 @@ class TestLeakedMarkers:
         assert "project-C5b" in "".join(traceback.format_exception(exc_info.value))
         assert leaked_markers(exc_info.value, "session_f2c5bd26.log", "c5b") == []
 
-    @pytest.mark.parametrize("marker", ["pAtHc5B", "BareC5b", "EmbedBareC5b", "AuthC5b", "FINAL-c5.example"])
+    @pytest.mark.parametrize(
+        "marker", ["pAtHc5B", "BareC5b", "EmbedNamedC5b", "EmbedBareC5b", "EMBED_SECRET", "AuthC5b", "FINAL-c5.example"]
+    )
     def test_a_single_marker_is_found(self, marker, leaked_markers):
         assert leaked_markers(RuntimeError(f"before/{marker}?after")) == [marker.lower()]
 

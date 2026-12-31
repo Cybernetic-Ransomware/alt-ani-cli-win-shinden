@@ -465,7 +465,7 @@ class TestEmbedHostReporting:
         on_fallback.assert_called_once_with(
             "jwplayer_fallback",
             "player.example",
-            "ExtractError: " + MESSAGES["jwplayer"]["no_video_url"].format(embed_url="player.example"),
+            "ExtractError: " + MESSAGES["jwplayer"]["no_video_url"],
         )
         assert str(exc_info.value) == MESSAGES["extract"]["all_failed_exc"].format(
             host="player.example",
@@ -494,7 +494,7 @@ class TestEmbedHostReporting:
         on_fallback.assert_called_once()
         event, host, text = on_fallback.call_args.args
         assert (event, host) == ("jwplayer_fallback", "player.example")
-        assert text.endswith("player.example")
+        assert text == "ExtractError: " + MESSAGES["jwplayer"]["no_video_url"]
         assert _leaked(text) == []
 
     @pytest.mark.parametrize("mode", ["custom", "jwplayer"])
@@ -713,7 +713,7 @@ class TestMp4uploadRelativeSource:
         ],
         ids=["fragment", "inherited-login", "bad-port"],
     )
-    def test_rejected_source_falls_back_without_leaking(self, source, final_url):
+    def test_rejected_source_falls_back_without_leaking(self, source, final_url, leaked_markers):
         transport = FakeTransport().script(FakeResponse(f"player.src('{source}')", final_url=final_url))
         on_fallback = MagicMock()
         with (
@@ -729,7 +729,7 @@ class TestMp4uploadRelativeSource:
         assert (event, host) == ("extractor_fallback", "www.mp4upload.com")
         failure = exc_info.value.failure
         assert (failure.layer, failure.category, failure.used_fallback) == ("custom", CATEGORY_PARSER_DRIFT, True)
-        assert "EMBED_SECRET" not in exc_text + str(exc_info.value)
+        assert leaked_markers(exc_text, exc_info.value) == []
         shown = exc_text + "".join(traceback.format_exception(exc_info.value))
         assert [s for s in ("DOC_SECRET", "DOC_FRAGMENT", "MEDIA_TOKEN", "b.example") if s in shown] == []
 
@@ -753,7 +753,7 @@ class TestStreamtapeRelativeSource:
         mock_ytdlp.assert_not_called()
         on_fallback.assert_not_called()
 
-    def test_rejected_source_falls_back_once_without_leaking(self):
+    def test_rejected_source_falls_back_once_without_leaking(self, leaked_markers):
         body = "robotlink.innerHTML = 'https://cdn.example:URL_SECRET/get_video?id=a' + '&token=MEDIA_TOKEN'"
         transport = FakeTransport().script(FakeResponse(body, final_url=self._FINAL))
         on_fallback = MagicMock()
@@ -770,7 +770,7 @@ class TestStreamtapeRelativeSource:
         assert (event, host) == ("extractor_fallback", "streamtape.com")
         failure = exc_info.value.failure
         assert (failure.layer, failure.category, failure.used_fallback) == ("custom", CATEGORY_PARSER_DRIFT, True)
-        assert "EMBED_SECRET" not in exc_text + str(exc_info.value)
+        assert leaked_markers(exc_text, exc_info.value) == []
         shown = exc_text + "".join(traceback.format_exception(exc_info.value))
         assert [s for s in ("DOC_SECRET", "DOC_FRAGMENT", "URL_SECRET", "MEDIA_TOKEN", "b.example") if s in shown] == []
 
@@ -801,7 +801,7 @@ class TestUqloadRelativeSource:
             ),
         ],
     )
-    def test_rejected_source_falls_back_once_without_leaking(self, host, source, final_url):
+    def test_rejected_source_falls_back_once_without_leaking(self, host, source, final_url, leaked_markers):
         embed_url = f"https://{host}/e/abc?in=EMBED_SECRET"
         transport = FakeTransport().script(FakeResponse(f'file: "{source}"', final_url=final_url))
         on_fallback = MagicMock()
@@ -818,7 +818,7 @@ class TestUqloadRelativeSource:
         assert (event, reported_host) == ("extractor_fallback", host)
         failure = exc_info.value.failure
         assert (failure.layer, failure.category, failure.used_fallback) == ("custom", CATEGORY_PARSER_DRIFT, True)
-        assert "EMBED_SECRET" not in exc_text + str(exc_info.value)
+        assert leaked_markers(exc_text, exc_info.value) == []
         shown = exc_text + "".join(traceback.format_exception(exc_info.value))
         assert [s for s in ("DOC_SECRET", "DOC_FRAGMENT", "MEDIA_TOKEN", "b.example") if s in shown] == []
 
@@ -882,7 +882,7 @@ class TestApiStreamUrlContract:
         on_fallback.assert_called_once()
         event, host, exc_text = on_fallback.call_args.args
         assert (event, host) == ("extractor_fallback", embed_url.split("/")[2])
-        assert exc_text == f"ExtractError: {MESSAGES[api.removesuffix('-www')]['no_stream_url'].format(embed_url=host)}"
+        assert exc_text == f"ExtractError: {MESSAGES[api.removesuffix('-www')]['no_stream_url']}"
 
     @pytest.mark.parametrize("api", _API_REFUSED)
     def test_failed_fallback_keeps_both_causes_without_leaking(self, api):
@@ -1058,14 +1058,14 @@ class TestDoodEmbedRestriction:
             assert not any(leak in text for leak in ("testfilecode", "SECRET", "b.example", self._BODY))
 
     @pytest.mark.parametrize(
-        ("body", "final_url"),
+        ("body", "final_url", "key"),
         [
-            ("<html>nothing here</html>", "https://b.example/SECRET?sig=SECRET#SECRET"),
-            ("$.get('/pass_md5/1/abc')", "https://b.example:SECRET/e"),
+            ("<html>nothing here</html>", "https://b.example/SECRET?sig=SECRET#SECRET", "no_pass_md5"),
+            ("$.get('/pass_md5/1/abc')", "https://b.example:SECRET/e", "bad_base_url"),
         ],
         ids=["unrecognised-page", "unusable-final-address"],
     )
-    def test_other_failures_after_a_redirect_still_fall_back(self, body, final_url):
+    def test_other_failures_after_a_redirect_still_fall_back(self, body, final_url, key):
         transport = FakeTransport().script(FakeResponse(body, final_url=final_url))
         on_fallback = MagicMock()
         with (
@@ -1081,8 +1081,10 @@ class TestDoodEmbedRestriction:
         assert (event, host) == ("extractor_fallback", "dood.yt")
         failure = exc_info.value.failure
         assert (failure.layer, failure.category, failure.used_fallback) == ("custom", CATEGORY_PARSER_DRIFT, True)
-        for text in (exc_text, str(exc_info.value), str(exc_info.value.__cause__).replace(repr(self._URL), "")):
-            assert not any(leak in text for leak in ("SECRET", "b.example"))
+        shown = exc_text + "".join(traceback.format_exception(exc_info.value))
+        assert [leak for leak in ("testfilecode", "SECRET", "b.example") if leak in shown] == []
+        cause = exc_info.value.__cause__
+        assert (type(cause), str(cause)) == (ExtractError, MESSAGES["dood"][key])
 
     def test_refusal_in_the_pass_md5_answer_also_ends_the_attempt(self):
         transport = FakeTransport().script(_DOOD_PAGE, self._BODY)
@@ -1587,6 +1589,61 @@ class TestYtdlpErrorsStayInsideTheAdapter:
         category, http_status, text = fail()
         assert (category, http_status) == ("http_error", 404)
         assert MESSAGES["ytdlp"]["http_error"].format(status=404) in text
+
+
+_NATIVE_TAIL = "e/EmbedPathC5b?sig=EmbedNamedC5b&EmbedBareC5b#EmbedFragC5b"
+
+
+@pytest.mark.unit
+class TestNativeErrorsStayFreeOfTheEmbed:
+    @pytest.fixture(
+        params=[
+            ("streamwish.com", "jwplayer", "jwplayer", "extractor_fallback"),
+            ("www.mp4upload.com", "mp4upload", "custom", "extractor_fallback"),
+            ("generic.example", "jwplayer", "jwplayer", "jwplayer_fallback"),
+        ],
+        ids=["known-jwplayer", "known-custom", "generic"],
+    )
+    def route(self, request):
+        return request.param
+
+    @pytest.fixture
+    def extract_info(self, monkeypatch):
+        mock = MagicMock(name="extract_info", return_value={})
+        monkeypatch.setattr(YoutubeDL, "extract_info", mock)
+        return mock
+
+    def test_failure_in_both_layers_keeps_a_safe_cause(self, route, extract_info, leaked_markers):
+        host, extractor, layer, event = route
+        url = f"https://{host}:8443/{_NATIVE_TAIL}"
+        transport, on_fallback = FakeTransport().script(""), MagicMock()
+        with pytest.raises(NoStreamError) as exc_info:
+            resolve(url, _REFERER, transport=transport, on_fallback=on_fallback)
+
+        err = exc_info.value
+        assert leaked_markers(err, on_fallback.call_args_list) == []
+        native_text = MESSAGES[extractor]["no_video_url"]
+        on_fallback.assert_called_once_with(event, host, f"ExtractError: {native_text}")
+        assert transport.urls == [url]
+        extract_info.assert_called_once_with(url, download=False)
+        assert err.failure == _after_fallback(layer, CATEGORY_PARSER_DRIFT)
+        known = event == "extractor_fallback"
+        assert type(err.__cause__) is ExtractError
+        assert str(err.__cause__) == (native_text if known else MESSAGES["ytdlp"]["no_info"])
+        assert str(err.__context__) == MESSAGES["ytdlp"]["no_info"]
+
+    def test_working_fallback_gets_the_unchanged_address(self, route, extract_info, leaked_markers):
+        host, extractor, _layer, event = route
+        url = f"https://{host}:8443/{_NATIVE_TAIL}"
+        extract_info.return_value = {"url": "https://cdn.example/v.mp4?sig=a%2Fb"}
+        on_fallback = MagicMock()
+
+        stream = resolve(url, _REFERER, transport=FakeTransport().script(""), on_fallback=on_fallback)
+
+        assert stream.default.url == "https://cdn.example/v.mp4?sig=a%2Fb"
+        extract_info.assert_called_once_with(url, download=False)
+        on_fallback.assert_called_once_with(event, host, f"ExtractError: {MESSAGES[extractor]['no_video_url']}")
+        assert leaked_markers(on_fallback.call_args_list) == []
 
 
 _INVALID_FORMATS = [

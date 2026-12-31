@@ -241,7 +241,7 @@ class TestBase64StreamUrl:
         decode.assert_called_once()
         exc = exc_info.value
         assert type(exc) is ExtractError and exc.category == CATEGORY_PARSER_DRIFT
-        assert str(exc) == MESSAGES["mp4upload"]["no_video_url"].format(embed_url=repr(_EMBED))
+        assert str(exc) == MESSAGES["mp4upload"]["no_video_url"]
         assert exc.__cause__ is None and exc.__context__ is None
         shown = repr(exc) + "".join(traceback.format_exception(exc))
         assert [s for s in ("SECRET", "cdn.example", decode.call_args.args[0]) if s in shown] == []
