@@ -267,6 +267,8 @@ class EpisodeSession:
                     raise
                 op.check()
             if extracted is None:
+                # a failed refresh must not be recorded against the stale embed's host
+                host = None
                 # outside the except block, or yt-dlp would report the stale embed's error as its own
                 embed = self._fresh_embed(op, candidate, cancel)
                 host = diagnostics.host_of_url(embed.url)

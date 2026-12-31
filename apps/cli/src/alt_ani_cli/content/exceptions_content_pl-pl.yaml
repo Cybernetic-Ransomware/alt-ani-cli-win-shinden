@@ -36,6 +36,7 @@ extract:
   all_failed: "Wszystkie ekstraktory zawiodły dla {host}"
   all_failed_exc: "Wszystkie ekstraktory zawiodły dla {host}: {exc}"
   invalid_stream_url: "Ekstraktor zwrócił nieprawidłowy URL strumienia."
+  invalid_embed_url: "Nieprawidłowy URL strony playera — wybierz inny player."
 
 dood:
   bad_base_url: "dood: nie można sparsować bazowego URL z {embed_url}"

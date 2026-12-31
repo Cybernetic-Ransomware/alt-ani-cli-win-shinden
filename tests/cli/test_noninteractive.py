@@ -2,6 +2,7 @@
 
 import html
 import json
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.parse import quote
@@ -1107,11 +1108,30 @@ class TestMainDownloadRefusedDispatchedStream:
         assert [text for text in ("Traceback", "SECRET", "2001:db8", "Pobieranie:") if text in shown] == []
 
 
+_EMBED_SECRETS = ("c5user", "c5pass", "c5path", "c5query", "c5bare", "c5frag", "player.example:8443", "traceback")
+
+
+def _leaked(*shown: str) -> list[str]:
+    text = "\n".join(shown).lower()
+    return [secret for secret in _EMBED_SECRETS if secret in text]
+
+
 @pytest.mark.unit
 class TestMainEmbedHost:
+    @pytest.fixture(autouse=True)
+    def _log_name_like_a_port(self, monkeypatch):
+        """The log path is printed, so its name must not count as a leaked port."""
+        clock = MagicMock()
+        clock.now.return_value = datetime(2026, 12, 30, 11, 12, 13, 128443)
+        monkeypatch.setattr(diagnostics, "datetime", clock)
+
+    def test_leak_check_ignores_unrelated_names_and_finds_real_markers(self):
+        assert _leaked("c5-tests/session_20261230_111213_128443.log") == []
+        assert _leaked("https://PLAYER.example:8443/e/c5PATH") == ["c5path", "player.example:8443"]
+
     @pytest.mark.parametrize("works", [True, False], ids=["fallback-works", "all-fail"])
     def test_only_the_embed_host_reaches_the_terminal(self, works, site, transport, run_main, console, capsys, diag_log):
-        url = "https://C5User:C5Pass@player.example:8443/e/C5Path?sig=C5Query&C5Bare#C5Frag"
+        url = "https://player.example:8443/e/C5Path?sig=C5Query&C5Bare#C5Frag"
         site.series([_EP1])
         site.embed("11", html.escape(url))
         site.episode(_EP1, [_PLAYER_A])
@@ -1132,8 +1152,43 @@ class TestMainEmbedHost:
         assert "player.example" in warnings
         assert ("nie zadziałał dla odcinka 1" in warnings) is not works
         captured = capsys.readouterr()
-        shown = (captured.out + captured.err + console.text + diag_log()).lower()
-        assert [secret for secret in ("c5", "8443", "traceback") if secret in shown] == []
+        assert "session_20261230_111213_128443.log" in console.text
+        assert _leaked(captured.out, captured.err, console.text, diag_log()) == []
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://C5User:C5Pass@player.example:8443/e/C5Path?sig=C5Query&C5Bare#C5Frag",
+            "https://player.example&sig=C5Query/e",
+            "https://player.example:C5Pass/e",
+        ],
+        ids=["login", "parameter-in-host", "bad-port"],
+    )
+    @pytest.mark.parametrize("with_backup", [False, True])
+    def test_a_refused_embed_is_skipped_without_a_request_or_a_leak(
+        self, url, with_backup, site, transport, run_main, console, capsys, diag_log
+    ):
+        working = "https://playerb.example/e/22"
+        site.series([_EP1])
+        site.embed("11", html.escape(url))
+        site.episode(_EP1, [_PLAYER_A, _PLAYER_B] if with_backup else [_PLAYER_A])
+        transport.route(working, "")
+        with (
+            patch("yt_dlp.YoutubeDL.YoutubeDL.extract_info", return_value={"url": "https://cdn.example/v.mp4"}) as extract_info,
+            patch("alt_ani_cli.player.runner.play", return_value=MagicMock(rc=0, elapsed=5.0)) as play,
+        ):
+            result = run_main(["--url", SERIES_URL, "-e", "1"])
+
+        assert result.code is None
+        assert site.shown_ids == (["11", "22"] if with_backup else ["11"])
+        assert [u for u in transport.urls if "shinden.pl" not in u] == ([working] if with_backup else [])
+        assert [c.args[0] for c in extract_info.call_args_list] == ([working] if with_backup else [])
+        assert play.called is with_backup
+        assert [m for m in console.of("info") if m.startswith("Embed:")] == (["Embed: playerb.example"] if with_backup else [])
+        log = diag_log()
+        assert "reason=unexpected_iframe_src" in log and "host=player.example" not in log
+        captured = capsys.readouterr()
+        assert _leaked(captured.out, captured.err, console.text, log) == []
 
 
 @pytest.mark.unit

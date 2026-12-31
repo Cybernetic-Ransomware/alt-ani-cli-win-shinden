@@ -11,7 +11,9 @@ import logging
 import shlex
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlparse
+
+from alt_ani_core.redaction import UNKNOWN_HOST
+from alt_ani_core.url_syntax import url_hostname
 
 _MAX_SESSIONS = 20
 
@@ -48,11 +50,9 @@ def _prune(directory: Path) -> None:
 
 def host_of_url(url: str) -> str:
     """Reduce a full URL to its bare hostname — the only function in this module that touches a raw URL."""
-    try:
-        host = urlparse(url).hostname
-    except ValueError:
-        return "unknown-host"
-    return host.removeprefix("www.") if host else "unknown-host"
+    host = (url_hostname(url) or "").removesuffix(".").removeprefix("www.")
+    # a bare `www` label names no host once the prefix rule applies
+    return host if host and host != "www" else UNKNOWN_HOST
 
 
 def _safe_value(value: object) -> str:

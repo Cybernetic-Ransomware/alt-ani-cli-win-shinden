@@ -14,6 +14,7 @@ from yt_dlp.networking.exceptions import TransportError as YtdlpTransportError
 
 from alt_ani_core.cancel import CancelToken
 from alt_ani_core.config import USER_AGENT, ExtractOptions
+from alt_ani_core.diagnostics import host_of_url
 from alt_ani_core.errors import (
     JavaScriptRequiredError,
     NoStreamError,
@@ -415,7 +416,7 @@ class TestResolveDispatch:
         on_fallback.assert_not_called()
 
 
-_EMBED_SECRETS = ("c5user", "c5pass", "8443", "c5path", "c5query", "c5bare", "c5frag")
+_EMBED_SECRETS = ("c5user", "c5pass", "player.example:8443", "c5path", "c5query", "c5bare", "c5frag")
 
 
 def _leaked(*shown: object) -> list[str]:
@@ -426,7 +427,7 @@ def _leaked(*shown: object) -> list[str]:
 @pytest.mark.unit
 class TestEmbedHostReporting:
     _TAIL = "/e/C5Path?sig=C5Query&C5Bare#C5Frag"
-    _FULL = f"https://C5User:C5Pass@player.example:8443{_TAIL}"
+    _FULL = f"https://player.example:8443{_TAIL}"
 
     @pytest.fixture
     def extract_info(self, monkeypatch):
@@ -444,7 +445,7 @@ class TestEmbedHostReporting:
             "https://player.example/e/C5Path#C5Frag",
             "https://player.example/e/C5Path",
         ],
-        ids=["full", "no-login-or-port", "bare", "nameless", "fragment", "path"],
+        ids=["port", "no-port", "bare", "nameless", "fragment", "path"],
     )
     def test_unknown_host_failing_in_both_layers_shows_the_host_only(self, extract_info, url):
         on_fallback = MagicMock()
@@ -489,7 +490,7 @@ class TestEmbedHostReporting:
 
     @pytest.mark.parametrize("mode", ["custom", "jwplayer"])
     def test_known_host_keeps_www_and_both_layers_get_the_full_url(self, mode):
-        url = f"https://www.known.example{self._TAIL}"
+        url = f"https://www.known.example:8443{self._TAIL}"
         native = MagicMock(side_effect=ValueError(f"{url!r} then {url} then {url!r}"))
         on_fallback, options = MagicMock(), ExtractOptions()
         with (
@@ -522,6 +523,160 @@ class TestEmbedHostReporting:
 
     def test_empty_embed_url_is_not_used_as_a_pattern(self):
         assert _exc_text(ValueError("no route"), "", "unknown-host") == "ValueError: no route"
+
+    def test_leak_check_ignores_unrelated_digits_and_finds_real_markers(self):
+        assert _leaked("c5-tests/session_20261230_111213_128443.log") == []
+        assert _leaked("https://PLAYER.example:8443/e/c5PATH") == ["player.example:8443", "c5path"]
+
+
+@pytest.fixture
+def layers(monkeypatch):
+    native, jwplayer, ytdlp = (MagicMock(name=name, return_value=_STREAM) for name in ("native", "jwplayer", "ytdlp"))
+    monkeypatch.setitem(HOST_RULES, "www.mp4upload.com", HostRule("custom", native))
+    monkeypatch.setitem(HOST_RULES, "2001:db8::1", HostRule("custom", native))
+    monkeypatch.setattr("alt_ani_core.extract.jwplayer.resolve", jwplayer)
+    monkeypatch.setattr("alt_ani_core.extract.ytdlp_resolver.resolve", ytdlp)
+    return {"custom": native, "jwplayer": jwplayer, "ytdlp": ytdlp}
+
+
+@pytest.mark.unit
+class TestRoutingByHostname:
+    @pytest.mark.parametrize(
+        ("url", "layer"),
+        [
+            ("https://www.mp4upload.com/embed-x.html", "custom"),
+            ("https://www.mp4upload.com:443/embed-x.html", "custom"),
+            ("https://www.mp4upload.com:8443/embed-x.html", "custom"),
+            ("HTTPS://WWW.MP4Upload.com:8443/Embed-X.html?sig=A%2Fb&x=1&x=2&bare#f", "custom"),
+            ("https://www.mp4upload.com.:8443/e/x?sig=A%2Fb&x=1&x=2&bare#f", "custom"),
+            ("https://[2001:DB8::1]:8443/e/x", "custom"),
+            ("https://streamwish.com./e/x", "jwplayer"),
+            ("https://player.example./e/x", "jwplayer"),
+            ("https://streamwish.com:8443/e/x", "jwplayer"),
+            ("https://player.example:8443/e/x?sig=A%2Fb&x=1&x=2#f", "jwplayer"),
+            ("https://player.example/@user/x?next=a@b", "jwplayer"),
+            ("https://player.example:8443/www.mp4upload.com/x", "jwplayer"),
+            ("https://video.sibnet.ru:8443/shell.php?videoid=1", "ytdlp"),
+        ],
+    )
+    def test_port_and_case_do_not_change_the_rule_and_the_url_stays_whole(self, layers, url, layer):
+        on_fallback = MagicMock()
+        assert resolve(url, _REFERER, transport=_TRANSPORT, on_fallback=on_fallback) is _STREAM
+        last = None if layer == "ytdlp" else _TRANSPORT
+        layers.pop(layer).assert_called_once_with(url, _REFERER, last)
+        for other in layers.values():
+            other.assert_not_called()
+        on_fallback.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "authority", ["mega.nz", "mega.nz:443", "MEGA.nz:8443", "www.mega.nz:443", "mega.nz.", "MEGA.nz.:443"]
+    )
+    def test_unsupported_host_is_refused_with_any_port(self, layers, authority):
+        on_fallback = MagicMock()
+        with pytest.raises(UnsupportedHostError) as exc_info:
+            resolve(f"https://{authority}/e/x", _REFERER, transport=_TRANSPORT, on_fallback=on_fallback)
+        host = authority.lower().split(":")[0]
+        assert str(exc_info.value) == MESSAGES["extract"]["encrypted_host"].format(host=host)
+        assert exc_info.value.failure == ExtractionFailure(layer="unsupported", category="unsupported_host")
+        for mock in (*layers.values(), on_fallback):
+            mock.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("url", "sent"),
+        [
+            ("https://ebd.cda.pl/800x450/abc12", "https://www.cda.pl/video/abc12"),
+            ("https://ebd.cda.pl:443/800x450/abc12", "https://ebd.cda.pl:443/800x450/abc12"),
+            ("https://ebd.cda.pl:8443/800x450/abc12", "https://ebd.cda.pl:8443/800x450/abc12"),
+            ("https://ebd.cda.pl./800x450/abc12", "https://ebd.cda.pl./800x450/abc12"),
+            ("https://ebd.cda.pl.:443/800x450/abc12", "https://ebd.cda.pl.:443/800x450/abc12"),
+            ("https://www.cda.pl:8443/video/abc12", "https://www.cda.pl:8443/video/abc12"),
+        ],
+    )
+    def test_cda_goes_straight_to_ytdlp_and_an_explicit_port_is_not_rewritten(self, layers, url, sent):
+        assert resolve(url, _REFERER, transport=_TRANSPORT) is _STREAM
+        layers["ytdlp"].assert_called_once_with(sent, _REFERER, None)
+        layers["jwplayer"].assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("url", "layer", "event"),
+        [
+            ("https://www.mp4upload.com.:8443/e/x?sig=A%2Fb&x=1&x=2&bare#f", "custom", "extractor_fallback"),
+            ("https://streamwish.com./e/x", "jwplayer", "extractor_fallback"),
+            ("https://player.example./e/x", "jwplayer", "jwplayer_fallback"),
+        ],
+    )
+    def test_trailing_dot_keeps_the_fallback_kind_and_the_url(self, layers, url, layer, event):
+        layers[layer].side_effect = ValueError("no url")
+        on_fallback = MagicMock()
+        assert resolve(url, _REFERER, transport=_TRANSPORT, on_fallback=on_fallback) is _STREAM
+        assert [c.args[0] for c in on_fallback.call_args_list] == [event]
+        layers[layer].assert_called_once_with(url, _REFERER, _TRANSPORT)
+        layers["ytdlp"].assert_called_once_with(url, _REFERER, None)
+
+    def test_native_mp4upload_requests_the_address_with_its_trailing_dot(self):
+        url = "https://www.mp4upload.com.:8443/e/x?sig=A%2Fb&x=1&x=2&bare#f"
+        transport = FakeTransport().script("player.src('https://cdn.example/v.mp4')")
+        with patch("alt_ani_core.extract.ytdlp_resolver.resolve") as ytdlp:
+            stream = resolve(url, _REFERER, transport=transport)
+        assert stream.default.url == "https://cdn.example/v.mp4"
+        assert transport.urls == [url]
+        ytdlp.assert_not_called()
+
+
+_REFUSED_EMBEDS = {
+    "login": "https://C5User:C5Pass@player.example:8443/e/C5Path?sig=C5Query&C5Bare#C5Frag",
+    "known-host-login": "https://C5User:C5Pass@mega.nz/e/C5Path",
+    "user-only": "https://C5User@www.mp4upload.com/C5Path",
+    "empty-userinfo": "https://@www.cda.pl/C5Path",
+    "parameter-in-host": "https://player.example&sig=C5Query/e",
+    "backslash": "https://player.example\\C5Path/e",
+    "encoded-at": "https://C5User%40player.example/e",
+    "bad-port": "https://player.example:C5Pass/e",
+    "broken-ipv6": "https://[::1/C5Path",
+    "control-char": "https://player.example/\nC5Path",
+    "surrogate": "https://player.example/\ud800C5Path",
+    "protocol-relative": "//player.example/C5Path",
+    "not-text": None,
+}
+
+
+@pytest.mark.unit
+class TestRefusedEmbedUrl:
+    @pytest.mark.parametrize("url", _REFUSED_EMBEDS.values(), ids=_REFUSED_EMBEDS.keys())
+    def test_refused_before_any_layer_runs_and_without_leaking(self, layers, url):
+        on_fallback = MagicMock()
+        with pytest.raises(NoStreamError) as exc_info:
+            resolve(url, _REFERER, transport=_TRANSPORT, on_fallback=on_fallback)
+
+        err = exc_info.value
+        assert type(err) is NoStreamError
+        assert err.args == (MESSAGES["extract"]["invalid_embed_url"],)
+        assert err.failure == ExtractionFailure(layer="embed", category=CATEGORY_NO_STREAM_URL)
+        assert (err.__cause__, err.__context__) == (None, None)
+        assert _leaked(err, repr(err), err.args, *traceback.format_exception(err)) == []
+        for mock in (*layers.values(), on_fallback):
+            mock.assert_not_called()
+
+    @pytest.mark.parametrize("interrupt", [OperationCancelled, StaleSessionError])
+    def test_an_interrupted_operation_wins_over_the_refusal(self, interrupt):
+        with pytest.raises(interrupt):
+            resolve(_REFUSED_EMBEDS["login"], _REFERER, transport=_TRANSPORT, check=MagicMock(side_effect=interrupt()))
+
+    def test_a_cancelled_token_wins_over_the_refusal(self):
+        cancel = CancelToken()
+        cancel.cancel()
+        with pytest.raises(OperationCancelled):
+            resolve(_REFUSED_EMBEDS["login"], _REFERER, transport=_TRANSPORT, cancel=cancel)
+
+
+@pytest.mark.unit
+class TestEveryHostRule:
+    @pytest.mark.parametrize("form", ["{h}", "{h}:443", "{h}:8443", "{h}.", "{H}.:443", "{h}.:8443"])
+    def test_port_case_and_trailing_dot_share_one_health_key_and_family(self, form):
+        for host in HOST_RULES:
+            plain = host_of_url(f"https://{host}/e/x")
+            key = host_of_url(f"https://{form.format(h=host, H=host.upper())}/e/x")
+            assert (key, resolver_family(key)) == (plain, resolver_family(host))
 
 
 @pytest.mark.unit
