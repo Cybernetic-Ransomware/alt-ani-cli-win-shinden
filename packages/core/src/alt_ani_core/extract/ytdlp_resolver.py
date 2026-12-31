@@ -15,6 +15,9 @@ from alt_ani_core.models import StreamVariant
 from alt_ani_core.rules.stream_url import is_stream_url
 
 _HTML_EXTS = frozenset({"html", "htm", "xhtml"})
+_CATEGORIES = frozenset(
+    {"http_error", "timeout", "network_error", "unsupported_host", CATEGORY_PARSER_DRIFT, CATEGORY_NO_STREAM_URL, "unknown"}
+)
 _TEXT_FIELDS = ("protocol", "ext", "format_note", "vcodec", "acodec")
 
 
@@ -61,12 +64,9 @@ def _classify_ytdlp_error(exc: BaseException) -> tuple[str, int | None]:
 
 def extraction_error(category: str, http_status: int | None) -> ExtractError:
     """Raise outside ``except``: even ``from None`` leaves yt-dlp's error in ``__context__``."""
-    messages = EXCEPTIONS["ytdlp"]
-    if category == "http_error" and http_status is None:
-        text = messages["http_error_no_status"]
-    else:
-        text = messages.get(category, messages["unknown"]).format(status=http_status)
-    return ExtractError(text, category, http_status)
+    category = category if category in _CATEGORIES else "unknown"
+    key = "http_error_no_status" if category == "http_error" and http_status is None else category
+    return ExtractError(EXCEPTIONS["ytdlp"][key].format(status=http_status), category, http_status)
 
 
 class _SilentLogger:
@@ -236,18 +236,25 @@ def resolve(embed_url: str, referer: str, options: ExtractOptions | None = None)
         opts["cookiefile"] = options.cookies_file
     if options.cookies_browser:
         opts["cookiesfrombrowser"] = (options.cookies_browser,)
-    info: object = None
+    result: Stream | str = ""
     failure: tuple[str, int | None] | None = None
     try:
         with YoutubeDL(opts) as ydl:
             info = ydl.extract_info(embed_url, download=False)
+        result = _read_result(info, referer)
     except Exception as exc:
         failure = _classify_ytdlp_error(exc)
     if failure is not None:
         raise extraction_error(*failure)
+    if isinstance(result, str):
+        raise ExtractError(EXCEPTIONS["ytdlp"][result], CATEGORY_NO_STREAM_URL)
+    return result
 
+
+def _read_result(info: object, referer: str) -> Stream | str:
+    """Returns our own refusal as a message key, because resolve() classifies every exception as yt-dlp's."""
     if not isinstance(info, Mapping) or not info:
-        raise ExtractError(EXCEPTIONS["ytdlp"]["no_info"], CATEGORY_NO_STREAM_URL)
+        return "no_info"
 
     top = _normalized(info)
     candidates = [top, *(_normalized(fmt) for fmt in _mappings(info.get("formats")) if fmt is not info)]
@@ -283,4 +290,4 @@ def resolve(embed_url: str, referer: str, options: ExtractOptions | None = None)
         return Stream(variants=(variant(top),))
     if formats:
         return Stream(variants=(variant(formats[-1]),))
-    raise ExtractError(EXCEPTIONS["ytdlp"]["no_url"], CATEGORY_NO_STREAM_URL)
+    return "no_url"

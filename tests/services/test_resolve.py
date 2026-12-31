@@ -1040,6 +1040,29 @@ class TestRedaction:
         assert leaked_markers(error, written, sink.events) == []
         assert MESSAGES["ytdlp"][category].format(status=status) in failed.redacted_text
 
+    def test_a_category_invented_by_a_foreign_error_stays_out_of_events_and_the_log(
+        self, opened, transport, embed_seam, sink, tmp_path, monkeypatch, leaked_markers
+    ):
+        foreign = RuntimeError("foreign")
+        foreign.category = "PathC5b"
+        monkeypatch.setattr(extract.ytdlp_resolver, "resolve", MagicMock(side_effect=foreign))
+        session = opened()[1]
+        embed_seam.return_value = _EMBED_HOST_A
+        transport.route(_EMBED_HOST_A.url, "")
+        log = diagnostics.configure(tmp_path / "diag")
+
+        with pytest.raises(SourcesExhaustedError) as exc_info:
+            session.resolve(_PLAYER_A)
+
+        written = log.read_text(encoding="utf-8")
+        (result,) = [line for line in written.splitlines() if "event=resolve_result" in line]
+        assert leaked_markers(exc_info.value, written, sink.events) == []
+        assert {"layer=jwplayer", "category=parser_drift", "fallback_layer=ytdlp", "fallback_category=unknown"} <= set(
+            result.split()
+        )
+        (failed,) = sink.of(SourceAttemptFailed)
+        assert MESSAGES["ytdlp"]["unknown"] in failed.redacted_text
+
     def test_extractor_fallback_notice_is_forwarded_as_an_event(self, session, embed_seam, extract_seam, sink):
         embed_seam.return_value = _EMBED
 

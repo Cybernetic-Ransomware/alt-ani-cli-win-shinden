@@ -3,6 +3,7 @@
 import copy
 import io
 import sys
+import traceback
 from types import MappingProxyType
 from unittest.mock import MagicMock, patch
 
@@ -15,7 +16,7 @@ from yt_dlp.utils.networking import HTTPHeaderDict
 from alt_ani_core.config import USER_AGENT, ExtractOptions
 from alt_ani_core.errors import OperationCancelled, StaleSessionError
 from alt_ani_core.extract.common import ExtractError
-from alt_ani_core.extract.ytdlp_resolver import _classify_ytdlp_error, resolve
+from alt_ani_core.extract.ytdlp_resolver import _classify_ytdlp_error, extraction_error, resolve
 from alt_ani_core.messages import MESSAGES
 from alt_ani_core.models import StreamProtocol
 from alt_ani_core.rules.stream_url import is_stream_url
@@ -1112,6 +1113,27 @@ _FAILURES = {
     "plain": (RuntimeError(_RAW_TEXT), "unknown", None, "unknown"),
 }
 
+# factories, because raising an exception leaves a traceback on it
+_DEFERRED = {
+    "unsupported": (lambda: UnsupportedError(_FINAL_URL), "unsupported_host", None),
+    "http-404": (lambda: _http(404), "http_error", 404),
+    "nested-http-503": (lambda: _download_error(_http(503), _RAW_TEXT), "http_error", 503),
+    "timeout": (lambda: TimeoutError(_RAW_TEXT), "timeout", None),
+    "foreign": (lambda: RuntimeError(_RAW_TEXT), "unknown", None),
+}
+_COLLECTIONS = pytest.mark.parametrize("collection", ["formats", "requested_formats"])
+
+
+def _broken_info(collection: str, exc: BaseException, started: list[str], *entries: dict) -> dict:
+    """``started`` proves that the failing collection was really read."""
+
+    def _read():
+        started.append(collection)
+        yield from entries
+        raise exc
+
+    return {**_movie("top"), "formats": [_movie(720, 720)], collection: LazyList(_read())}
+
 
 @pytest.mark.unit
 class TestErrorsStayInsideTheAdapter:
@@ -1164,3 +1186,59 @@ class TestErrorsStayInsideTheAdapter:
         assert leaked_markers(err) == []
         assert (err.__cause__, err.__context__) == (None, None)
         assert str(err) == MESSAGES["ytdlp"][key]
+
+    @_COLLECTIONS
+    @pytest.mark.parametrize(("make", "category", "status"), _DEFERRED.values(), ids=_DEFERRED)
+    def test_error_while_reading_the_result_equals_one_from_the_extraction(
+        self, make, category, status, collection, leaked_markers
+    ):
+        ydl_cls, started = MagicMock(), []
+        ydl_cls.return_value.__exit__.return_value = False
+        extract_info = ydl_cls.return_value.__enter__.return_value.extract_info
+        extract_info.side_effect = [make(), _broken_info(collection, make(), started, _movie(480, 480))]
+
+        errors = [self._failure(ydl_cls), self._failure(ydl_cls)]
+
+        assert started == [collection]
+        for err in errors:
+            assert leaked_markers(err) == []
+            assert (err.category, err.http_status) == (category, status)
+            assert (err.__cause__, err.__context__) == (None, None)
+            assert str(err) == MESSAGES["ytdlp"][category].format(status=status)
+
+    @_COLLECTIONS
+    @pytest.mark.parametrize("interrupt", [OperationCancelled, StaleSessionError])
+    def test_interrupt_while_reading_the_result_is_not_wrapped(self, collection, interrupt):
+        started: list[str] = []
+        exc = interrupt()
+        with _patch_ydl(_broken_info(collection, exc, started)), pytest.raises(interrupt) as exc_info:
+            resolve(_EMBED, _REFERER)
+        assert exc_info.value is exc
+        assert started == [collection]
+
+    @pytest.mark.parametrize("category", ["PathC5b", "no_info", "no_url", "http_error_no_status"])
+    def test_only_known_categories_are_reported(self, category):
+        err = extraction_error(category, 404)
+        assert (err.category, err.http_status, str(err)) == ("unknown", 404, MESSAGES["ytdlp"]["unknown"])
+
+
+@pytest.mark.unit
+class TestLeakedMarkers:
+    def test_project_path_and_session_name_are_not_leaks(self, leaked_markers):
+        code = compile("raise RuntimeError('safe')", "/src/project-C5b/extract/ytdlp_resolver.py", "exec")
+        with pytest.raises(RuntimeError) as exc_info:
+            exec(code)
+        assert "project-C5b" in "".join(traceback.format_exception(exc_info.value))
+        assert leaked_markers(exc_info.value, "session_f2c5bd26.log", "c5b") == []
+
+    @pytest.mark.parametrize("marker", ["pAtHc5B", "BareC5b", "EmbedBareC5b", "AuthC5b", "FINAL-c5.example"])
+    def test_a_single_marker_is_found(self, marker, leaked_markers):
+        assert leaked_markers(RuntimeError(f"before/{marker}?after")) == [marker.lower()]
+
+    def test_ytdlp_error_is_found_in_a_suppressed_context(self, leaked_markers):
+        with pytest.raises(ValueError) as exc_info:
+            try:
+                raise ExtractorError("plain")
+            except ExtractorError:
+                raise ValueError("safe") from None
+        assert leaked_markers(exc_info.value) == ["ExtractorError"]

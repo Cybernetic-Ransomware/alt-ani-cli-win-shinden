@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import traceback
+from dataclasses import asdict
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -11,7 +12,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.networking import Response
 from yt_dlp.networking.exceptions import HTTPError as YtdlpHTTPError
 from yt_dlp.networking.exceptions import TransportError as YtdlpTransportError
-from yt_dlp.utils import LazyList, UnsupportedError
+from yt_dlp.utils import DownloadError, LazyList, UnsupportedError
 
 from alt_ani_core.cancel import CancelToken
 from alt_ani_core.config import USER_AGENT, ExtractOptions
@@ -41,6 +42,7 @@ from alt_ani_core.extract import (
 from alt_ani_core.extract.common import CATEGORY_NO_STREAM_URL, CATEGORY_PARSER_DRIFT, ExtractError, FinalExtractError
 from alt_ani_core.messages import MESSAGES
 from alt_ani_core.models import ExtractionFailure, Stream, StreamProtocol, StreamVariant
+from alt_ani_core.rules.health import Signal, classify_failure
 from alt_ani_core.testing import FakeResponse, FakeTransport, make_stream
 from alt_ani_core.transport.api import EXTRACTOR_PROFILE, DecodeError, HttpStatusError, NetworkError, TransportTimeout
 
@@ -1471,6 +1473,31 @@ def _ytdlp_lands_elsewhere(status: int, requested: list[str]):
     return patch.object(YoutubeDL, "urlopen", _urlopen)
 
 
+def _nested_http_error(status: int) -> DownloadError:
+    inner = _ytdlp_http_error(status)
+    return DownloadError(f"FreeC5b {_LANDING_URL}", exc_info=(type(inner), inner, None))
+
+
+_READING_ERRORS = {
+    "unsupported": (lambda: UnsupportedError(_LANDING_URL), "unsupported_host", None, Signal.SOFT),
+    "http-404": (lambda: _ytdlp_http_error(404), "http_error", 404, Signal.FILE),
+    "nested-http-503": (lambda: _nested_http_error(503), "http_error", 503, Signal.TRANSIENT),
+    "timeout": (lambda: TimeoutError(f"FreeC5b {_LANDING_URL}"), "timeout", None, Signal.TRANSIENT),
+    "foreign": (lambda: RuntimeError(f"FreeC5b {_LANDING_URL}"), "unknown", None, Signal.SOFT),
+}
+
+
+def _unreadable_info(exc: Exception) -> tuple[dict, list[bool]]:
+    started: list[bool] = []
+
+    def _formats():
+        started.append(True)
+        yield {"url": _GOOD_URL, "height": 480, "protocol": "https"}
+        raise exc
+
+    return {"formats": LazyList(_formats())}, started
+
+
 @pytest.mark.unit
 class TestYtdlpErrorsStayInsideTheAdapter:
     @pytest.fixture(params=["ytdlp", "custom", "jwplayer", None], ids=["ytdlp", "custom", "jwplayer", "unknown-host"])
@@ -1522,15 +1549,35 @@ class TestYtdlpErrorsStayInsideTheAdapter:
         assert (found, http_status) == (category, 403 if status == 403 else None)
         assert MESSAGES["ytdlp"][category].format(status=status) in text
 
-    def test_error_raised_while_reading_the_result_is_unknown(self, fail):
-        def _formats():
-            raise UnsupportedError(_LANDING_URL)
-            yield
-
-        with patch.object(YoutubeDL, "extract_info", return_value={"formats": LazyList(_formats())}) as extract_info:
-            category, http_status, text = fail()
+    @pytest.mark.parametrize("name", ["unsupported", "http-404", "foreign"])
+    def test_error_raised_while_reading_the_result_keeps_its_classification(self, fail, name):
+        make, category, http_status, _signal = _READING_ERRORS[name]
+        info, started = _unreadable_info(make())
+        with patch.object(YoutubeDL, "extract_info", return_value=info) as extract_info:
+            found, found_status, text = fail()
         extract_info.assert_called_once()
-        assert (category, http_status) == ("unknown", None)
+        assert started == [True]
+        assert (found, found_status) == (category, http_status)
+        assert MESSAGES["ytdlp"][category].format(status=http_status) in text
+
+    @pytest.mark.parametrize(("make", "category", "http_status", "signal"), _READING_ERRORS.values(), ids=_READING_ERRORS)
+    def test_error_raised_while_reading_the_result_gives_the_right_health_signal(self, make, category, http_status, signal):
+        info, started = _unreadable_info(make())
+        with patch.object(YoutubeDL, "extract_info", return_value=info), pytest.raises(NoStreamError) as exc_info:
+            resolve(_YTDLP_URL, _REFERER, transport=_TRANSPORT)
+        failure = exc_info.value.failure
+        assert started == [True]
+        assert failure == ExtractionFailure(layer="ytdlp", category=category, http_status=http_status)
+        fields = {name: value for name, value in asdict(failure).items() if name != "fallback_layer"}
+        assert classify_failure("pixeldrain.com", **fields) is signal
+
+    @pytest.mark.parametrize("category", ["PathC5b", "no_info"])
+    def test_category_invented_by_a_foreign_error_is_unknown(self, fail, monkeypatch, category):
+        foreign = RuntimeError("foreign")
+        foreign.category = category
+        monkeypatch.setattr("alt_ani_core.extract.ytdlp_resolver.resolve", MagicMock(side_effect=foreign))
+        found, http_status, text = fail()
+        assert (found, http_status) == ("unknown", None)
         assert MESSAGES["ytdlp"]["unknown"] in text
 
     def test_unexpected_adapter_error_keeps_its_classification_but_not_its_text(self, fail, monkeypatch):
