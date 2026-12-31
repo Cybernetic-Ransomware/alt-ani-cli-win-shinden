@@ -176,8 +176,9 @@ class TestResolveYtdlp:
         ydl.__enter__.return_value = ydl
         ydl.__exit__.return_value = False
         ydl.extract_info.side_effect = RuntimeError("boom")
-        with patch("yt_dlp.YoutubeDL", return_value=ydl), pytest.raises(ValueError, match="boom") as exc_info:
+        with patch("yt_dlp.YoutubeDL", return_value=ydl), pytest.raises(ValueError) as exc_info:
             resolve(_EMBED, _REFERER)
+        assert str(exc_info.value) == MESSAGES["ytdlp"]["unknown"]
         assert exc_info.value.category == "unknown"
         assert exc_info.value.http_status is None
 
@@ -446,7 +447,7 @@ class TestInvalidAddresses:
         with _patch_ydl({**entry, "formats": [{**entry, "height": 720}, entry]}), pytest.raises(ExtractError) as exc_info:
             resolve(_EMBED, _REFERER)
         assert exc_info.value.category == "no_stream_url"
-        assert str(exc_info.value) == MESSAGES["ytdlp"]["no_url"].format(embed_url=repr(_EMBED))
+        assert str(exc_info.value) == MESSAGES["ytdlp"]["no_url"]
 
     @_INVALID_SAMPLE
     def test_invalid_address_marked_as_html_is_dropped_like_any_other(self, bad):
@@ -514,7 +515,7 @@ def _no_stream(info: dict) -> None:
     with _patch_ydl(info), pytest.raises(ExtractError) as exc_info:
         resolve(_EMBED, _REFERER)
     assert exc_info.value.category == "no_stream_url"
-    assert str(exc_info.value) == MESSAGES["ytdlp"]["no_url"].format(embed_url=repr(_EMBED))
+    assert str(exc_info.value) == MESSAGES["ytdlp"]["no_url"]
 
 
 _UNKNOWN_CODECS = pytest.mark.parametrize("codecs", [{}, {"vcodec": None, "acodec": None}], ids=["absent", "none-value"])
@@ -854,7 +855,7 @@ class TestMalformedCollections:
         with _patch_ydl(info), pytest.raises(ExtractError) as exc_info:
             resolve(_EMBED, _REFERER)
         assert (exc_info.value.category, exc_info.value.http_status) == ("no_stream_url", None)
-        assert str(exc_info.value) == MESSAGES["ytdlp"]["no_info"].format(embed_url=repr(_EMBED))
+        assert str(exc_info.value) == MESSAGES["ytdlp"]["no_info"]
 
     @pytest.mark.parametrize("bad", _NOT_A_COLLECTION.values(), ids=_NOT_A_COLLECTION)
     def test_malformed_collection_provides_nothing(self, bad):
@@ -1059,3 +1060,107 @@ class TestClassifyYtdlpError:
     )
     def test_specific_cause_wins_over_cda_no_formats(self, cause, expected):
         assert _classify_ytdlp_error(_download_error(ExtractorError(_NO_FORMATS, ie="CDA", cause=cause))) == expected
+
+
+_MARKED_EMBED = "https://embed.example/e/EmbedPathC5b?sig=EmbedNamedC5b&EmbedBareC5b#EmbedFragC5b"
+_FINAL_URL = "https://UserC5b:PassC5b@final-c5.example/PathC5b/LastC5b?sig=NamedC5b&BareC5b#FragC5b"
+_COOKIE_OPTIONS = ExtractOptions(cookies_file="/home/CookieFileC5b.txt")
+_RAW_TEXT = f"FreeC5b {_FINAL_URL} LastC5b Cookie: sid=CookieC5b Authorization: Bearer AuthC5b /home/CookieFileC5b.txt"
+
+
+def _http(status: int) -> HTTPError:
+    return HTTPError(
+        Response(io.BytesIO(b"BodyC5b"), _FINAL_URL, {"Set-Cookie": "CookieC5b"}, status=status, reason="ReasonC5b")
+    )
+
+
+def _http_without_status() -> HTTPError:
+    exc = _http(500)
+    exc.status = None
+    return exc
+
+
+def _with_cause(exc: BaseException, cause: BaseException) -> BaseException:
+    exc.__cause__ = cause
+    return exc
+
+
+def _extractor_error(cause: BaseException) -> DownloadError:
+    return _download_error(ExtractorError(_RAW_TEXT, cause=cause, video_id="IdC5b"), _RAW_TEXT)
+
+
+_FAILURES = {
+    "http-403": (_extractor_error(_http(403)), "http_error", 403, "http_error"),
+    "http-404-as-python-cause": (_with_cause(RuntimeError(_RAW_TEXT), _http(404)), "http_error", 404, "http_error"),
+    "http-503": (_extractor_error(_http(503)), "http_error", 503, "http_error"),
+    "http-without-status": (_extractor_error(_http_without_status()), "http_error", None, "http_error_no_status"),
+    "timeout": (_extractor_error(TransportError(_RAW_TEXT, cause=TimeoutError(_RAW_TEXT))), "timeout", None, "timeout"),
+    "transport": (
+        _extractor_error(TransportError(_RAW_TEXT, cause=ConnectionResetError(_RAW_TEXT))),
+        "network_error",
+        None,
+        "network_error",
+    ),
+    "unsupported": (_download_error(UnsupportedError(_FINAL_URL), _RAW_TEXT), "unsupported_host", None, "unsupported_host"),
+    "regex": (_download_error(RegexNotFoundError(_RAW_TEXT), _RAW_TEXT), "parser_drift", None, "parser_drift"),
+    "cda-no-formats": (
+        _download_error(ExtractorError(_NO_FORMATS, ie="CDA", video_id="IdC5b"), _RAW_TEXT),
+        "no_stream_url",
+        None,
+        "no_stream_url",
+    ),
+    "plain": (RuntimeError(_RAW_TEXT), "unknown", None, "unknown"),
+}
+
+
+@pytest.mark.unit
+class TestErrorsStayInsideTheAdapter:
+    @staticmethod
+    def _failure(ydl_cls: MagicMock) -> ExtractError:
+        with patch("yt_dlp.YoutubeDL", ydl_cls), pytest.raises(ExtractError) as exc_info:
+            resolve(_MARKED_EMBED, _REFERER, _COOKIE_OPTIONS)
+        assert type(exc_info.value) is ExtractError
+        return exc_info.value
+
+    @pytest.mark.parametrize(("exc", "category", "status", "key"), _FAILURES.values(), ids=_FAILURES)
+    def test_library_error_becomes_a_category_a_status_and_our_own_text(self, exc, category, status, key, leaked_markers):
+        ydl_cls = MagicMock()
+        ydl_cls.return_value.__enter__.return_value.extract_info.side_effect = exc
+        ydl_cls.return_value.__exit__.return_value = False
+
+        err = self._failure(ydl_cls)
+
+        assert (err.category, err.http_status) == (category, status)
+        assert leaked_markers(err) == []
+        assert (err.__cause__, err.__context__) == (None, None)
+        assert str(err) == MESSAGES["ytdlp"][key].format(status=status)
+
+    @pytest.mark.parametrize("stage", ["construction", "closing"])
+    def test_failure_around_the_extraction_is_reported_the_same_way(self, stage, leaked_markers):
+        ydl_cls = MagicMock()
+        ydl_cls.return_value.__enter__.return_value.extract_info.return_value = {"url": "https://cdn.example/v.mp4"}
+        failing = ydl_cls if stage == "construction" else ydl_cls.return_value.__exit__
+        failing.side_effect = _extractor_error(_http(403))
+
+        err = self._failure(ydl_cls)
+
+        assert (err.category, err.http_status) == ("http_error", 403)
+        assert leaked_markers(err) == []
+        assert (err.__cause__, err.__context__) == (None, None)
+
+    @pytest.mark.parametrize(
+        ("info", "key"),
+        [(None, "no_info"), ({"id": "IdC5b", "formats": [{"url": "/PathC5b"}]}, "no_url")],
+        ids=["no-info", "no-playable-format"],
+    )
+    def test_useless_result_does_not_quote_the_embed(self, info, key, leaked_markers):
+        ydl_cls = MagicMock()
+        ydl_cls.return_value.__enter__.return_value.extract_info.return_value = info
+        ydl_cls.return_value.__exit__.return_value = False
+
+        err = self._failure(ydl_cls)
+
+        assert (err.category, err.http_status) == ("no_stream_url", None)
+        assert leaked_markers(err) == []
+        assert (err.__cause__, err.__context__) == (None, None)
+        assert str(err) == MESSAGES["ytdlp"][key]

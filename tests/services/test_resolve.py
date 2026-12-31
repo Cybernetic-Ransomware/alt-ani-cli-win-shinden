@@ -30,6 +30,7 @@ from alt_ani_core.events import (
     SourceAttemptFailed,
 )
 from alt_ani_core.extract.common import ExtractError
+from alt_ani_core.messages import MESSAGES
 from alt_ani_core.models import EmbedURL, ExtractionFailure, FallbackPolicy, PlayerEntry, ResolvedStream
 from alt_ani_core.rules.health import HostState, Signal
 from alt_ani_core.testing import FakeResponse, make_stream
@@ -988,6 +989,56 @@ class TestRedaction:
         shown = written + repr(sink.events) + "".join(traceback.format_exception(exc_info.value))
         assert "SECRET" not in shown
         assert "other.example" not in shown
+
+    @pytest.mark.parametrize(("status", "category"), [(200, "unsupported_host"), (403, "http_error")])
+    @pytest.mark.parametrize("policy", [SINGLE, WALK])
+    def test_a_ytdlp_redirect_target_stays_out_of_errors_events_and_the_log(
+        self, opened, transport, embed_seam, sink, tmp_path, monkeypatch, leaked_markers, status, category, policy
+    ):
+        final_url = "https://final-c5.example/PathC5b/LastC5b?sig=NamedC5b&BareC5b#FragC5b"
+        requested: list[str] = []
+
+        def _urlopen(_self, req, *_args, **_kwargs):
+            requested.append(req if isinstance(req, str) else req.url)
+            page = io.BytesIO(b"<html><head><title>FreeC5b</title></head><body></body></html>")
+            response = Response(page, final_url, {"Content-Type": "text/html"}, status=status, reason="ReasonC5b")
+            if status >= 400:
+                raise HTTPError(response)
+            return response
+
+        monkeypatch.setattr(YoutubeDL, "urlopen", _urlopen)
+        engine, session = opened()
+        embed_b = EmbedURL(url="https://playmate.to/embed/b1", referer="https://shinden.pl/")
+        embed_seam.side_effect = _embeds({"a1": _EMBED_HOST_A, "b1": embed_b})
+        transport.route(_EMBED_HOST_A.url, "")
+        transport.route("https://playmate.to/", '{"sx": "https://cdn.example/hls/b/master.txt"}')
+        log = diagnostics.configure(tmp_path / "diag")
+        error = None
+
+        if policy is WALK:
+            resolved = session.resolve(_PLAYER_A, candidates=[_PLAYER_A, _PLAYER_B], policy=WALK)
+            assert (resolved.source, resolved.stream.default.url) == (_PLAYER_B, "https://cdn.example/hls/b/master.txt")
+            assert engine.health.state("playmate.to") is HostState.HEALTHY
+        else:
+            with pytest.raises(SourcesExhaustedError) as exc_info:
+                session.resolve(_PLAYER_A)
+            error = exc_info.value
+            assert [(a.source, a.error) for a in error.attempts] == [(_PLAYER_A, "NoStreamError")]
+
+        assert requested == ([_EMBED_HOST_A.url, final_url] if status == 200 else [_EMBED_HOST_A.url])
+        assert engine.health.state("hosta.example") is HostState.DEGRADED
+        hosts = ["hosta.example", "playmate.to"] if policy is WALK else ["hosta.example"]
+        assert [e.redacted_url for e in sink.of(EmbedResolved)] == hosts
+        (notice,) = sink.of(ExtractorFallback)
+        assert (notice.kind, notice.host) == ("jwplayer_fallback", "hosta.example")
+        (failed,) = sink.of(SourceAttemptFailed)
+        written = log.read_text(encoding="utf-8")
+        (result,) = [line for line in written.splitlines() if "event=resolve_result" in line and "ok=False" in line]
+        fields = {"host=hosta.example", "layer=jwplayer", "category=parser_drift", f"fallback_category={category}"}
+        assert fields <= set(result.split())
+        assert ("fallback_http_status=403" in result) is (status == 403)
+        assert leaked_markers(error, written, sink.events) == []
+        assert MESSAGES["ytdlp"][category].format(status=status) in failed.redacted_text
 
     def test_extractor_fallback_notice_is_forwarded_as_an_event(self, session, embed_seam, extract_seam, sink):
         embed_seam.return_value = _EMBED

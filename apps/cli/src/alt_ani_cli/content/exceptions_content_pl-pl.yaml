@@ -80,8 +80,16 @@ lycoris:
   no_stream_url: "lycoris: brak URL wideo w odpowiedzi API dla {embed_url}"
 
 ytdlp:
-  no_info: "yt-dlp nie zwróciło informacji dla {embed_url}"
-  no_url: "Brak URL wideo w wynikach yt-dlp dla {embed_url}"
+  no_info: "yt-dlp nie zwróciło informacji"
+  no_url: "Brak URL wideo w wynikach yt-dlp"
+  http_error: "HTTP {status}"
+  http_error_no_status: "Błąd HTTP bez kodu statusu"
+  timeout: "yt-dlp przekroczyło limit czasu"
+  network_error: "yt-dlp napotkało błąd sieci"
+  unsupported_host: "yt-dlp nie obsługuje tej strony"
+  parser_drift: "yt-dlp nie odczytało strony — mogła zmienić się jej struktura"
+  no_stream_url: "yt-dlp nie znalazło formatów wideo na stronie"
+  unknown: "yt-dlp zawiodło z nierozpoznanego powodu"
 
 player:
   invalid_stream_url: "Źródło zwróciło nieprawidłowy URL strumienia. Odtwarzacz nie został uruchomiony."

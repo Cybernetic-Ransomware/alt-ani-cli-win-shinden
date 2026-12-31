@@ -59,6 +59,16 @@ def _classify_ytdlp_error(exc: BaseException) -> tuple[str, int | None]:
     return "unknown", None
 
 
+def extraction_error(category: str, http_status: int | None) -> ExtractError:
+    """Raise outside ``except``: even ``from None`` leaves yt-dlp's error in ``__context__``."""
+    messages = EXCEPTIONS["ytdlp"]
+    if category == "http_error" and http_status is None:
+        text = messages["http_error_no_status"]
+    else:
+        text = messages.get(category, messages["unknown"]).format(status=http_status)
+    return ExtractError(text, category, http_status)
+
+
 class _SilentLogger:
     """Suppress all yt-dlp console output — errors are re-raised as exceptions."""
 
@@ -226,15 +236,18 @@ def resolve(embed_url: str, referer: str, options: ExtractOptions | None = None)
         opts["cookiefile"] = options.cookies_file
     if options.cookies_browser:
         opts["cookiesfrombrowser"] = (options.cookies_browser,)
+    info: object = None
+    failure: tuple[str, int | None] | None = None
     try:
         with YoutubeDL(opts) as ydl:
             info = ydl.extract_info(embed_url, download=False)
     except Exception as exc:
-        category, http_status = _classify_ytdlp_error(exc)
-        raise ExtractError(str(exc), category, http_status) from exc
+        failure = _classify_ytdlp_error(exc)
+    if failure is not None:
+        raise extraction_error(*failure)
 
     if not isinstance(info, Mapping) or not info:
-        raise ExtractError(EXCEPTIONS["ytdlp"]["no_info"].format(embed_url=repr(embed_url)), CATEGORY_NO_STREAM_URL)
+        raise ExtractError(EXCEPTIONS["ytdlp"]["no_info"], CATEGORY_NO_STREAM_URL)
 
     top = _normalized(info)
     candidates = [top, *(_normalized(fmt) for fmt in _mappings(info.get("formats")) if fmt is not info)]
@@ -270,4 +283,4 @@ def resolve(embed_url: str, referer: str, options: ExtractOptions | None = None)
         return Stream(variants=(variant(top),))
     if formats:
         return Stream(variants=(variant(formats[-1]),))
-    raise ExtractError(EXCEPTIONS["ytdlp"]["no_url"].format(embed_url=repr(embed_url)), CATEGORY_NO_STREAM_URL)
+    raise ExtractError(EXCEPTIONS["ytdlp"]["no_url"], CATEGORY_NO_STREAM_URL)

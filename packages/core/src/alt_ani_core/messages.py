@@ -85,8 +85,16 @@ MESSAGES: dict[str, dict[str, str]] = {
         "no_stream_url": "lycoris: no playable URL in API response for {embed_url}",
     },
     "ytdlp": {
-        "no_info": "yt-dlp returned no info for {embed_url}",
-        "no_url": "No playable URL in yt-dlp output for {embed_url}",
+        "no_info": "yt-dlp returned no info",
+        "no_url": "No playable URL in yt-dlp output",
+        "http_error": "HTTP {status}",
+        "http_error_no_status": "HTTP error without a status code",
+        "timeout": "yt-dlp timed out",
+        "network_error": "yt-dlp ran into a network error",
+        "unsupported_host": "yt-dlp does not support this page",
+        "parser_drift": "yt-dlp could not read the page — its structure may have changed",
+        "no_stream_url": "yt-dlp found no video formats on the page",
+        "unknown": "yt-dlp failed for an unrecognised reason",
     },
     "download": {
         "failed": "Download failed.",
