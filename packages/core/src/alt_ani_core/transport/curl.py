@@ -46,7 +46,9 @@ class CurlResponse:
         try:
             return self._raw.json()
         except ValueError:
-            raise DecodeError(url=self.url) from None
+            # raised outside the handler, or __context__ would keep the decoder error with the whole body
+            error = DecodeError(url=self.url)
+        raise error from None
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
@@ -67,9 +69,11 @@ class CurlSession:
         try:
             raw = send(url, **{k: v for k, v in kwargs.items() if v is not None})
         except cffi_exceptions.RequestException as exc:
-            # the curl message embeds the request URL, so the original exception is not chained
-            raise _translate(exc, url) from None
-        return CurlResponse(raw, url)
+            # raised outside the handler, or __context__ would keep the curl error with its URL and response
+            error = _translate(exc, url)
+        else:
+            return CurlResponse(raw, url)
+        raise error from None
 
     def get(self, url: str, *, headers: Mapping[str, str] | None = None, params: Mapping[str, Any] | None = None):
         return self._request(self._session.get, url, headers=headers, params=params)

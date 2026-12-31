@@ -1,14 +1,17 @@
 """curl_cffi adapter: exception translation, URL-free error text and one curl session per opened profile."""
 
+import json
+import sys
 import threading
 import traceback
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import MagicMock, patch
 
 import pytest
 from curl_cffi.requests import exceptions as cffi_exceptions
 
+from alt_ani_core.rules.failure import classify_exception, http_status_of
 from alt_ani_core.transport.api import (
     EXTRACTOR_PROFILE,
     DecodeError,
@@ -22,6 +25,9 @@ from alt_ani_core.transport.curl import CurlResponse, CurlSession, CurlTransport
 
 _SECRET = "SECRETTOKEN123"
 _URL = f"https://shinden.pl/xhr/42/player_load?auth={_SECRET}"
+_FINAL_SECRET, _BODY_SECRET, _CURL_SECRET = "FINALSECRET4", "BODYSECRET5", "CURLSECRET6"
+_HEADER_SECRET, _OUTER_SECRET = "HEADERSECRET7", "OUTERSECRET8"
+_BROKEN_JSON = f'{{"token": "{_BODY_SECRET}"'
 _PROFILE = SessionProfile(name="shinden", headers={"Referer": "https://shinden.pl/"}, cookies={"_rnd": "1"}, timeout=12.5)
 
 
@@ -33,6 +39,36 @@ def _raw(status_code: int = 200, text: str = "", headers: dict | None = None, ur
     raw = MagicMock(status_code=status_code, text=text, headers=headers or {}, url=url)
     raw.json.return_value = {"ok": True}
     return raw
+
+
+def _curl_error(cls: type[cffi_exceptions.RequestException]) -> cffi_exceptions.RequestException:
+    final_url = f"https://other.example/{_FINAL_SECRET}"
+    response = _raw(status_code=503, text=_BODY_SECRET, headers={"X-Trace": _HEADER_SECRET}, url=final_url)
+    return cls(f"{_CURL_SECRET} for {_URL}", response=response)
+
+
+def _json_error() -> json.JSONDecodeError:
+    with pytest.raises(json.JSONDecodeError) as exc_info:
+        json.loads(_BROKEN_JSON)
+    return exc_info.value
+
+
+def _raised_while_handling(outer: RuntimeError, call: Callable[[], object]) -> TransportError:
+    try:
+        raise outer
+    except RuntimeError:
+        with pytest.raises(TransportError) as exc_info:
+            call()
+        assert sys.exception() is outer
+    return exc_info.value
+
+
+def _leaks(err: TransportError) -> list[str]:
+    """``url`` is left out: it is the one field allowed to hold the requested address."""
+    fields = {name: value for name, value in vars(err).items() if name != "url"}
+    shown = f"{err} {err!r} {err.args!r} {fields!r}" + "".join(traceback.format_exception(err))
+    secrets = (_SECRET, _FINAL_SECRET, _BODY_SECRET, _CURL_SECRET, _HEADER_SECRET, _OUTER_SECRET)
+    return [secret for secret in secrets if secret in shown]
 
 
 @pytest.fixture
@@ -51,30 +87,65 @@ def opened(session_cls):
 @pytest.mark.unit
 class TestExceptionTranslation:
     @pytest.mark.parametrize(
-        ("exc", "expected"),
+        ("make", "expected", "text", "category"),
         [
-            (cffi_exceptions.Timeout(f"timed out: {_URL}"), TransportTimeout),
-            (cffi_exceptions.ConnectTimeout(f"connect timed out: {_URL}"), TransportTimeout),
-            (cffi_exceptions.DNSError(f"could not resolve {_URL}"), NetworkError),
-            (cffi_exceptions.ConnectionError(f"refused {_URL}"), NetworkError),
-            (cffi_exceptions.RequestException(f"failed {_URL}"), NetworkError),
-            (cffi_exceptions.JSONDecodeError("Expecting value", "<html>", 0), DecodeError),
-            (_http_error(503), HttpStatusError),
+            (lambda: cffi_exceptions.Timeout(f"timed out: {_URL}"), TransportTimeout, "timeout", "timeout"),
+            (lambda: cffi_exceptions.ConnectTimeout(f"connect timed out: {_URL}"), TransportTimeout, "timeout", "timeout"),
+            (lambda: cffi_exceptions.DNSError(f"could not resolve {_URL}"), NetworkError, "network_error", "network_error"),
+            (lambda: cffi_exceptions.ConnectionError(f"refused {_URL}"), NetworkError, "network_error", "network_error"),
+            (lambda: cffi_exceptions.RequestException(f"failed {_URL}"), NetworkError, "network_error", "network_error"),
+            (
+                lambda: cffi_exceptions.JSONDecodeError("Expecting value", "<html>", 0),
+                DecodeError,
+                "decode_error",
+                "parser_drift",
+            ),
+            (lambda: _http_error(503), HttpStatusError, "HTTP 503", "http_error"),
         ],
         ids=["timeout", "connect-timeout", "dns", "connection", "generic", "json", "http"],
     )
     @pytest.mark.parametrize("method", ["get", "post"])
-    def test_curl_exception_becomes_a_transport_error(self, opened, exc, expected, method):
+    def test_curl_exception_becomes_a_transport_error(self, opened, make, expected, text, category, method):
         session, raw_session = opened
-        getattr(raw_session, method).side_effect = exc
+        getattr(raw_session, method).side_effect = make()
         with pytest.raises(TransportError) as exc_info:
             getattr(session, method)(_URL)
         err = exc_info.value
         assert type(err) is expected
         assert err.url == _URL
-        # the curl message embeds the request URL, so it must not be chained into the traceback (__context__ still holds it)
-        assert err.__cause__ is None
+        assert (str(err), err.args) == (text, (text,))
+        assert classify_exception(err) == category
+        assert http_status_of(err) == (503 if expected is HttpStatusError else None)
+        assert (err.__cause__, err.__context__) == (None, None)
         assert err.__suppress_context__ is True
+        getattr(raw_session, method).assert_called_once_with(_URL)
+
+    @pytest.mark.parametrize("cls", [cffi_exceptions.ConnectionError, cffi_exceptions.HTTPError])
+    def test_curl_error_and_its_response_are_left_behind(self, opened, cls):
+        session, raw_session = opened
+        foreign = _curl_error(cls)
+        assert _CURL_SECRET in str(foreign.args)
+        assert (foreign.response.text, foreign.response.headers) == (_BODY_SECRET, {"X-Trace": _HEADER_SECRET})
+        raw_session.get.side_effect = foreign
+        with pytest.raises(TransportError) as exc_info:
+            session.get(_URL)
+        err = exc_info.value
+        assert err.url == _URL
+        assert set(vars(err)) == ({"url", "status"} if cls is cffi_exceptions.HTTPError else {"url"})
+        assert (err.__cause__, err.__context__) == (None, None)
+        assert _leaks(err) == []
+
+    @pytest.mark.parametrize("method", ["get", "post"])
+    def test_only_the_callers_own_exception_stays_as_context(self, opened, method):
+        session, raw_session = opened
+        getattr(raw_session, method).side_effect = _curl_error(cffi_exceptions.ConnectionError)
+        outer = RuntimeError(_OUTER_SECRET)
+        err = _raised_while_handling(outer, lambda: getattr(session, method)(_URL))
+        assert type(err) is NetworkError
+        assert err.__context__ is outer
+        assert (outer.__cause__, outer.__context__) == (None, None)
+        assert (err.__cause__, err.__suppress_context__) == (None, True)
+        assert _leaks(err) == []
 
     def test_http_error_keeps_the_response_status(self, opened):
         session, raw_session = opened
@@ -88,13 +159,16 @@ class TestExceptionTranslation:
         raw_session.get.side_effect = cffi_exceptions.HTTPError("no response")
         with pytest.raises(HttpStatusError) as exc_info:
             session.get(_URL)
-        assert exc_info.value.status == 0
+        assert (exc_info.value.status, str(exc_info.value)) == (0, "HTTP 0")
+        assert (classify_exception(exc_info.value), http_status_of(exc_info.value)) == ("http_error", 0)
 
     def test_non_curl_exception_is_not_swallowed(self, opened):
         session, raw_session = opened
-        raw_session.get.side_effect = RuntimeError("bug")
-        with pytest.raises(RuntimeError):
+        bug = RuntimeError("bug")
+        raw_session.get.side_effect = bug
+        with pytest.raises(RuntimeError) as exc_info:
             session.get(_URL)
+        assert exc_info.value is bug
 
 
 @pytest.mark.unit
@@ -172,12 +246,42 @@ class TestCurlResponse:
     def test_json_returns_the_decoded_body(self):
         assert CurlResponse(_raw(), _URL).json() == {"ok": True}
 
-    def test_invalid_json_is_a_decode_error(self):
+    @pytest.mark.parametrize("body", [{"a": [1]}, None], ids=["object", "null"])
+    def test_json_result_is_passed_through_unchanged(self, body):
         raw = _raw()
-        raw.json.side_effect = ValueError("Expecting value")
+        raw.json.return_value = body
+        assert CurlResponse(raw, _URL).json() is body
+
+    @pytest.mark.parametrize("make", [lambda: ValueError(_BODY_SECRET), _json_error], ids=["value-error", "json-error"])
+    def test_invalid_json_is_a_decode_error_without_the_decoder(self, make):
+        raw, foreign = _raw(), make()
+        assert _BODY_SECRET in getattr(foreign, "doc", str(foreign))
+        raw.json.side_effect = foreign
         with pytest.raises(DecodeError) as exc_info:
             CurlResponse(raw, _URL).json()
-        assert exc_info.value.url == _URL
+        err = exc_info.value
+        assert vars(err) == {"url": _URL}
+        assert (str(err), err.args, classify_exception(err)) == ("decode_error", ("decode_error",), "parser_drift")
+        assert (err.__cause__, err.__context__, err.__suppress_context__) == (None, None, True)
+        assert _leaks(err) == []
+        raw.json.assert_called_once_with()
+
+    def test_invalid_json_keeps_only_the_callers_own_exception_as_context(self):
+        raw, outer = _raw(), RuntimeError(_OUTER_SECRET)
+        raw.json.side_effect = _json_error()
+        err = _raised_while_handling(outer, CurlResponse(raw, _URL).json)
+        assert type(err) is DecodeError
+        assert err.__context__ is outer
+        assert (outer.__cause__, outer.__context__) == (None, None)
+        assert (err.__cause__, err.__suppress_context__) == (None, True)
+        assert _leaks(err) == []
+
+    def test_other_json_failure_is_not_swallowed(self):
+        raw, bug = _raw(), RuntimeError("bug")
+        raw.json.side_effect = bug
+        with pytest.raises(RuntimeError) as exc_info:
+            CurlResponse(raw, _URL).json()
+        assert exc_info.value is bug
 
 
 @pytest.mark.unit
@@ -347,13 +451,15 @@ class TestFinalUrl:
     def test_errors_keep_the_requested_url_and_hide_the_final_one(self, sites, client, status, call, expected):
         site, other = sites
         site.routes["/start"] = (302, f"{other.url}{_SECRET_TARGET}")
-        other.routes[f"/end/{_PATH_SECRET}"] = (status, "<html>")
+        other.routes[f"/end/{_PATH_SECRET}"] = (status, _BROKEN_JSON)
         response = client.get(f"{site.url}/start")
-        assert response.final_url == f"{other.url}{_SECRET_TARGET}"
+        assert (response.url, response.final_url) == (f"{site.url}/start", f"{other.url}{_SECRET_TARGET}")
+        assert response.text == _BROKEN_JSON
         with pytest.raises(expected) as exc_info:
             getattr(response, call)()
         err = exc_info.value
         assert err.url == f"{site.url}/start"
-        shown = str(err) + repr(err) + repr(response) + "".join(traceback.format_exception(err))
-        assert [s for s in (_PATH_SECRET, _NAMED_SECRET, _BARE_SECRET) if s in shown] == []
+        assert (err.__cause__, err.__context__) == (None, None)
+        shown = f"{err} {err!r} {err.args!r} {vars(err)!r} {response!r}" + "".join(traceback.format_exception(err))
+        assert [s for s in (_PATH_SECRET, _NAMED_SECRET, _BARE_SECRET, _BODY_SECRET) if s in shown] == []
         assert (len(site.log), len(other.log)) == (1, 1)

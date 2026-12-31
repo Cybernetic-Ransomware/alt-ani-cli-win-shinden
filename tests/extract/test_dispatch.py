@@ -1632,6 +1632,22 @@ class TestNativeErrorsStayFreeOfTheEmbed:
         assert str(err.__cause__) == (native_text if known else MESSAGES["ytdlp"]["no_info"])
         assert str(err.__context__) == MESSAGES["ytdlp"]["no_info"]
 
+    def test_undecodable_api_answer_stays_out_of_the_kept_cause(self, extract_info, leaked_markers):
+        url = "https://ykfrtza.com/e/abc"
+        transport, on_fallback = FakeTransport().script('{"streaming_url": "BodyC5b"'), MagicMock()
+        with pytest.raises(NoStreamError) as exc_info:
+            resolve(url, _REFERER, transport=transport, on_fallback=on_fallback)
+
+        err = exc_info.value
+        assert [(request.method, request.url) for request in transport.requests] == [("POST", "https://ykfrtza.com/api/stream")]
+        on_fallback.assert_called_once_with("extractor_fallback", "ykfrtza.com", "DecodeError: decode_error")
+        extract_info.assert_called_once_with(url, download=False)
+        assert err.failure == _after_fallback("custom", CATEGORY_PARSER_DRIFT)
+        assert type(err.__cause__) is DecodeError
+        assert (err.__cause__.__cause__, err.__cause__.__context__) == (None, None)
+        assert str(err.__context__) == MESSAGES["ytdlp"]["no_info"]
+        assert leaked_markers(err, on_fallback.call_args_list) == []
+
     def test_working_fallback_gets_the_unchanged_address(self, route, extract_info, leaked_markers):
         host, extractor, _layer, event = route
         url = f"https://{host}:8443/{_NATIVE_TAIL}"
