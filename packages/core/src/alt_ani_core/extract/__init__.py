@@ -197,6 +197,17 @@ def _validated_stream(stream: Stream) -> Stream:
     return stream
 
 
+def _ytdlp_stream(embed_url: str, referer: str, options: ExtractOptions | None) -> Stream:
+    """Fails only with an ExtractError, because any other error may quote an address."""
+    try:
+        return _validated_stream(ytdlp_resolver.resolve(embed_url, referer, options))
+    except ExtractError:
+        raise
+    except Exception as exc:
+        category, http_status = classify_exception(exc), http_status_of(exc)
+    raise ytdlp_resolver.extraction_error(category, http_status)
+
+
 def resolve(
     embed_url: str,
     referer: str,
@@ -237,7 +248,7 @@ def resolve(
 
     if rule is not None and rule.mode == "ytdlp":
         try:
-            return _validated_stream(ytdlp_resolver.resolve(embed_url, referer, options))
+            return _ytdlp_stream(embed_url, referer, options)
         except Exception as exc:
             err = NoStreamError(EXCEPTIONS["extract"]["ytdlp_failed"].format(host=host, exc=_exc_text(exc, embed_url, host)))
             raise _failed(err, layer="ytdlp", cause=exc) from exc
@@ -260,7 +271,7 @@ def resolve(
 
         # outside the except block: yt-dlp records sys.exc_info() as the cause of its own errors
         try:
-            return _validated_stream(ytdlp_resolver.resolve(embed_url, referer, options))
+            return _ytdlp_stream(embed_url, referer, options)
         except Exception as exc:
             err = NoStreamError(EXCEPTIONS["extract"]["all_failed"].format(host=host))
             raise _failed(err, layer=layer, cause=native_exc, fallback_layer="ytdlp", fallback_cause=exc) from native_exc
@@ -278,7 +289,7 @@ def resolve(
         ensure_live()
 
     try:
-        return _validated_stream(ytdlp_resolver.resolve(embed_url, referer, options))
+        return _ytdlp_stream(embed_url, referer, options)
     except Exception as exc:
         err = NoStreamError(EXCEPTIONS["extract"]["all_failed_exc"].format(host=host, exc=_exc_text(exc, embed_url, host)))
         raise _failed(err, layer="jwplayer", cause=jwplayer_exc or exc, fallback_layer="ytdlp", fallback_cause=exc) from exc

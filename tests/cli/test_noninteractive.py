@@ -1,6 +1,7 @@
 """Unattended runs end to end: a real Engine on a fake shinden.pl, with only the extractor, player and downloader stubbed."""
 
 import html
+import io
 import json
 from datetime import datetime
 from pathlib import Path
@@ -8,6 +9,8 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import quote
 
 import pytest
+from yt_dlp.networking import Response
+from yt_dlp.networking.exceptions import HTTPError
 
 from alt_ani_cli.content import CONTENT, EXCEPTIONS_PL
 from alt_ani_cli.noninteractive import run
@@ -1057,7 +1060,9 @@ class TestMainMpvLog:
         player_processes.rc, player_processes.seconds = rc, seconds
         assert play_two("--mpv-log", "--no-detach").code is None
         assert console.of("info").count(f"Ścieżka logu mpv: {cli_paths.mpv_log}") == 2
-        for line in self._results(diag_log()):
+        results = self._results(diag_log())
+        assert len(results) == 2
+        for line in results:
             assert f"rc={rc} elapsed={seconds:.3f} confirmed=False" in line
             assert str(cli_paths.mpv_log) in line
         assert _watch_history(cli_paths) == []
@@ -1304,6 +1309,49 @@ class TestMainEmbedHost:
         assert "reason=unexpected_iframe_src" in log and "host=player.example" not in log
         captured = capsys.readouterr()
         assert _leaked(captured.out, captured.err, console.text, log) == []
+
+
+@pytest.mark.unit
+class TestMainYtdlpError:
+    @pytest.mark.parametrize(("status", "category"), [(200, "unsupported_host"), (403, "http_error")])
+    @pytest.mark.parametrize("with_backup", [False, True])
+    def test_terminal_and_log_give_the_reason_without_the_redirect_target(
+        self, status, category, with_backup, site, transport, run_main, console, cli_paths, capsys, diag_log, leaked_markers
+    ):
+        embed, final_url = (
+            "https://playera.example/e/11",
+            "https://final-c5.example/PathC5b/LastC5b?sig=NamedC5b&BareC5b#FragC5b",
+        )
+        site.series([_EP1])
+        site.episode(_EP1, [_PLAYER_A, _PLAYER_B] if with_backup else [_PLAYER_A])
+        transport.route(embed, "")
+        transport.route("https://playerb.example/e/22", 'sources: [{file:"https://cdn.example/b.m3u8"}]')
+        requested: list[str] = []
+
+        def _urlopen(_self, req, *_args, **_kwargs):
+            requested.append(req if isinstance(req, str) else req.url)
+            page = io.BytesIO(b"<html><head><title>FreeC5b</title></head><body></body></html>")
+            response = Response(page, final_url, {"Content-Type": "text/html"}, status=status, reason="ReasonC5b")
+            if status >= 400:
+                raise HTTPError(response)
+            return response
+
+        with (
+            patch("yt_dlp.YoutubeDL.YoutubeDL.urlopen", _urlopen),
+            patch("alt_ani_cli.player.runner.play", return_value=MagicMock(rc=0, elapsed=5.0)) as play,
+        ):
+            result = run_main(["--url", SERIES_URL, "-e", "1"])
+
+        assert result.code is None
+        assert requested == ([embed, final_url] if status == 200 else [embed])
+        assert [c.args[0].url for c in play.call_args_list] == (["https://cdn.example/b.m3u8"] if with_backup else [])
+        assert [entry.last_ep for entry in _watch_history(cli_paths)] == ([1.0] if with_backup else [])
+        captured, log = capsys.readouterr(), diag_log()
+        assert "host=playera.example ok=False" in log and f"fallback_category={category}" in log
+        assert "Traceback" not in captured.out + captured.err + console.text + log
+        assert leaked_markers(captured.out, captured.err, console.text, log) == []
+        (warning,) = [text for text in console.of("warn") if MESSAGES["ytdlp"][category].format(status=status) in text]
+        assert "playera.example" in warning
 
 
 @pytest.mark.unit

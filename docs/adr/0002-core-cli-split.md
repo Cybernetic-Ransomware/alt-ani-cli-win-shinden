@@ -63,7 +63,8 @@ Kotlin threads. An `asyncio` engine would have meant rewriting every extractor w
   `params`; `final_url` is where the response came from, `params` and redirects included. Errors keep only the former
   in `url`: a redirect target may carry tokens that redaction does not recognise, such as path segments.
   One exception: the Android debug transport (`controlled_host.py`) includes `params` in `url`, so its errors do too.
-  yt-dlp keeps its own networking, configured only through `ExtractOptions`.
+  yt-dlp keeps its own networking, configured only through `ExtractOptions`. During extraction its exceptions and
+  their text stay inside the adapter, which reports a category, an HTTP status and a message of its own.
 - **DOM** (`dom/api.py`): `Document`/`Node` with the operations the parsers use (`css`, `css_first`, `attributes`,
   `text`, `iter`, `next`, node identity). The backend is swappable with `dom.set_backend`; the default is
   `selectolax`, and `dom/stdlib_backend.py` serves platforms without its wheel ([ADR-0003](0003-android-feasibility.md)).

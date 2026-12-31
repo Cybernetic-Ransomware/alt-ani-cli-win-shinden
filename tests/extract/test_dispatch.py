@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import traceback
+from dataclasses import asdict
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -11,6 +12,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.networking import Response
 from yt_dlp.networking.exceptions import HTTPError as YtdlpHTTPError
 from yt_dlp.networking.exceptions import TransportError as YtdlpTransportError
+from yt_dlp.utils import DownloadError, LazyList, UnsupportedError
 
 from alt_ani_core.cancel import CancelToken
 from alt_ani_core.config import USER_AGENT, ExtractOptions
@@ -40,6 +42,7 @@ from alt_ani_core.extract import (
 from alt_ani_core.extract.common import CATEGORY_NO_STREAM_URL, CATEGORY_PARSER_DRIFT, ExtractError, FinalExtractError
 from alt_ani_core.messages import MESSAGES
 from alt_ani_core.models import ExtractionFailure, Stream, StreamProtocol, StreamVariant
+from alt_ani_core.rules.health import Signal, classify_failure
 from alt_ani_core.testing import FakeResponse, FakeTransport, make_stream
 from alt_ani_core.transport.api import EXTRACTOR_PROFILE, DecodeError, HttpStatusError, NetworkError, TransportTimeout
 
@@ -106,9 +109,12 @@ class TestResolveDispatch:
     def test_ytdlp_host_failure_raises_no_stream_error(self):
         with (
             patch("alt_ani_core.extract.ytdlp_resolver.resolve", side_effect=Exception("ytdlp fail")),
-            pytest.raises(NoStreamError, match="ytdlp fail"),
+            pytest.raises(NoStreamError) as exc_info,
         ):
             resolve("https://pixeldrain.com/u/abc123", _REFERER, transport=_TRANSPORT)
+        assert str(exc_info.value) == MESSAGES["extract"]["ytdlp_failed"].format(
+            host="pixeldrain.com", exc="ExtractError: " + MESSAGES["ytdlp"]["unknown"]
+        )
 
     def test_jwplayer_host_dispatches_to_jwplayer_without_fallback(self):
         on_fallback = MagicMock()
@@ -399,9 +405,12 @@ class TestResolveDispatch:
             pytest.raises(NoStreamError) as exc_info,
         ):
             resolve(embed_url, _REFERER, transport=_TRANSPORT, on_fallback=on_fallback)
-        for text in (str(exc_info.value), on_fallback.call_args[0][2]):
-            assert "SECRET" not in text and "999" not in text
-            assert "cdn.example/master.m3u8?token=<redacted>&expires=<redacted>" in text
+        native_text, final_text = on_fallback.call_args[0][2], str(exc_info.value)
+        assert "SECRET" not in native_text and "999" not in native_text
+        assert "cdn.example/master.m3u8?token=<redacted>&expires=<redacted>" in native_text
+        assert final_text == MESSAGES["extract"]["all_failed_exc"].format(
+            host="unknownhost.tv", exc="ExtractError: " + MESSAGES["ytdlp"]["unknown"]
+        )
 
     @pytest.mark.parametrize("host", ["streamwish.com", "unknownhost.tv"], ids=["known-jwplayer", "generic"])
     def test_relative_source_after_redirect_resolves_without_fallback(self, host):
@@ -460,7 +469,7 @@ class TestEmbedHostReporting:
         )
         assert str(exc_info.value) == MESSAGES["extract"]["all_failed_exc"].format(
             host="player.example",
-            exc="ExtractError: " + MESSAGES["ytdlp"]["no_info"].format(embed_url="player.example"),
+            exc="ExtractError: " + MESSAGES["ytdlp"]["no_info"],
         )
         assert exc_info.value.failure == ExtractionFailure(
             layer="jwplayer",
@@ -516,7 +525,7 @@ class TestEmbedHostReporting:
         ):
             resolve(url, _REFERER, transport=_TRANSPORT, on_fallback=on_fallback)
         assert str(exc_info.value) == MESSAGES["extract"]["ytdlp_failed"].format(
-            host="www.cda.pl", exc="ValueError: no formats in www.cda.pl"
+            host="www.cda.pl", exc="ExtractError: " + MESSAGES["ytdlp"]["unknown"]
         )
         ytdlp.assert_called_once_with(url, _REFERER, None)
         on_fallback.assert_not_called()
@@ -1445,6 +1454,139 @@ class TestRealYtdlpFailureDiagnostics:
         assert exc_info.value.failure.category == CATEGORY_PARSER_DRIFT
         assert exc_info.value.failure.fallback_category == "http_error"
         assert exc_info.value.failure.fallback_http_status == 503
+
+
+_NEUTRAL_URL = "https://neutral.example/e/EmbedPathC5b?sig=EmbedNamedC5b&EmbedBareC5b#EmbedFragC5b"
+_LANDING_URL = "https://final-c5.example/PathC5b/LastC5b?sig=NamedC5b&BareC5b#FragC5b"
+
+
+def _ytdlp_lands_elsewhere(status: int, requested: list[str]):
+    def _urlopen(self, req, *args, **kwargs):
+        requested.append(req if isinstance(req, str) else req.url)
+        page = io.BytesIO(b"<html><head><title>FreeC5b</title></head><body></body></html>")
+        headers = {"Content-Type": "text/html; charset=utf-8", "Set-Cookie": "sid=CookieC5b"}
+        response = Response(page, _LANDING_URL, headers, status=status, reason="ReasonC5b")
+        if status >= 400:
+            raise YtdlpHTTPError(response)
+        return response
+
+    return patch.object(YoutubeDL, "urlopen", _urlopen)
+
+
+def _nested_http_error(status: int) -> DownloadError:
+    inner = _ytdlp_http_error(status)
+    return DownloadError(f"FreeC5b {_LANDING_URL}", exc_info=(type(inner), inner, None))
+
+
+_READING_ERRORS = {
+    "unsupported": (lambda: UnsupportedError(_LANDING_URL), "unsupported_host", None, Signal.SOFT),
+    "http-404": (lambda: _ytdlp_http_error(404), "http_error", 404, Signal.FILE),
+    "nested-http-503": (lambda: _nested_http_error(503), "http_error", 503, Signal.TRANSIENT),
+    "timeout": (lambda: TimeoutError(f"FreeC5b {_LANDING_URL}"), "timeout", None, Signal.TRANSIENT),
+    "foreign": (lambda: RuntimeError(f"FreeC5b {_LANDING_URL}"), "unknown", None, Signal.SOFT),
+}
+
+
+def _unreadable_info(exc: Exception) -> tuple[dict, list[bool]]:
+    started: list[bool] = []
+
+    def _formats():
+        started.append(True)
+        yield {"url": _GOOD_URL, "height": 480, "protocol": "https"}
+        raise exc
+
+    return {"formats": LazyList(_formats())}, started
+
+
+@pytest.mark.unit
+class TestYtdlpErrorsStayInsideTheAdapter:
+    @pytest.fixture(params=["ytdlp", "custom", "jwplayer", None], ids=["ytdlp", "custom", "jwplayer", "unknown-host"])
+    def fail(self, request, monkeypatch, leaked_markers):
+        """Checks what every route shares and returns only the yt-dlp part of the failure."""
+        mode = request.param
+        native = MagicMock(side_effect=ExtractError("no url", CATEGORY_PARSER_DRIFT))
+        monkeypatch.setattr("alt_ani_core.extract.jwplayer.resolve", native)
+        if mode is not None:
+            monkeypatch.setitem(HOST_RULES, "neutral.example", HostRule(mode, native if mode == "custom" else None))
+
+        def _fail() -> tuple[str | None, int | None, str]:
+            on_fallback = MagicMock()
+            with pytest.raises(NoStreamError) as exc_info:
+                resolve(_NEUTRAL_URL, _REFERER, transport=_TRANSPORT, on_fallback=on_fallback)
+            err = exc_info.value
+            assert leaked_markers(err, on_fallback.call_args_list) == []
+            assert type(err.__context__) is ExtractError
+            failure = err.failure
+            if mode == "ytdlp":
+                native.assert_not_called()
+                on_fallback.assert_not_called()
+                assert (failure.layer, failure.used_fallback, failure.fallback_layer) == ("ytdlp", False, None)
+                assert err.__cause__ is err.__context__
+                return failure.category, failure.http_status, str(err)
+
+            native.assert_called_once()
+            event = "extractor_fallback" if mode else "jwplayer_fallback"
+            on_fallback.assert_called_once_with(event, "neutral.example", "ExtractError: no url")
+            assert (failure.layer, failure.category, failure.http_status) == (mode or "jwplayer", CATEGORY_PARSER_DRIFT, None)
+            assert (failure.used_fallback, failure.fallback_layer) == (True, "ytdlp")
+            assert err.__cause__ is (native.side_effect if mode else err.__context__)
+            if mode:
+                assert str(err) == MESSAGES["extract"]["all_failed"].format(host="neutral.example")
+            return failure.fallback_category, failure.fallback_http_status, f"{err} {err.__context__}"
+
+        return _fail
+
+    @pytest.mark.parametrize(
+        ("status", "category", "requests"),
+        [(200, "unsupported_host", [_NEUTRAL_URL, _LANDING_URL]), (403, "http_error", [_NEUTRAL_URL])],
+        ids=["redirect", "http-403"],
+    )
+    def test_real_failure_shows_only_our_reason(self, fail, status, category, requests):
+        requested: list[str] = []
+        with _ytdlp_lands_elsewhere(status, requested):
+            found, http_status, text = fail()
+        assert requested == requests
+        assert (found, http_status) == (category, 403 if status == 403 else None)
+        assert MESSAGES["ytdlp"][category].format(status=status) in text
+
+    @pytest.mark.parametrize("name", ["unsupported", "http-404", "foreign"])
+    def test_error_raised_while_reading_the_result_keeps_its_classification(self, fail, name):
+        make, category, http_status, _signal = _READING_ERRORS[name]
+        info, started = _unreadable_info(make())
+        with patch.object(YoutubeDL, "extract_info", return_value=info) as extract_info:
+            found, found_status, text = fail()
+        extract_info.assert_called_once()
+        assert started == [True]
+        assert (found, found_status) == (category, http_status)
+        assert MESSAGES["ytdlp"][category].format(status=http_status) in text
+
+    @pytest.mark.parametrize(("make", "category", "http_status", "signal"), _READING_ERRORS.values(), ids=_READING_ERRORS)
+    def test_error_raised_while_reading_the_result_gives_the_right_health_signal(self, make, category, http_status, signal):
+        info, started = _unreadable_info(make())
+        with patch.object(YoutubeDL, "extract_info", return_value=info), pytest.raises(NoStreamError) as exc_info:
+            resolve(_YTDLP_URL, _REFERER, transport=_TRANSPORT)
+        failure = exc_info.value.failure
+        assert started == [True]
+        assert failure == ExtractionFailure(layer="ytdlp", category=category, http_status=http_status)
+        fields = {name: value for name, value in asdict(failure).items() if name != "fallback_layer"}
+        assert classify_failure("pixeldrain.com", **fields) is signal
+
+    @pytest.mark.parametrize("category", ["PathC5b", "no_info"])
+    def test_category_invented_by_a_foreign_error_is_unknown(self, fail, monkeypatch, category):
+        foreign = RuntimeError("foreign")
+        foreign.category = category
+        monkeypatch.setattr("alt_ani_core.extract.ytdlp_resolver.resolve", MagicMock(side_effect=foreign))
+        found, http_status, text = fail()
+        assert (found, http_status) == ("unknown", None)
+        assert MESSAGES["ytdlp"]["unknown"] in text
+
+    def test_unexpected_adapter_error_keeps_its_classification_but_not_its_text(self, fail, monkeypatch):
+        foreign = HttpStatusError(404)
+        foreign.args = (f"FreeC5b {_LANDING_URL}",)
+        monkeypatch.setattr("alt_ani_core.extract.ytdlp_resolver.resolve", MagicMock(side_effect=foreign))
+        category, http_status, text = fail()
+        assert (category, http_status) == ("http_error", 404)
+        assert MESSAGES["ytdlp"]["http_error"].format(status=404) in text
 
 
 _INVALID_FORMATS = [

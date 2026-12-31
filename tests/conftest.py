@@ -1,7 +1,9 @@
 import logging
+import re
 import socket
 import subprocess
 import threading
+import traceback
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from types import SimpleNamespace
@@ -135,6 +137,55 @@ def no_mpv_log_access(monkeypatch) -> None:
         raise AssertionError("the mpv log path was looked up while logging is off")
 
     monkeypatch.setattr(mpv, "log_file", _unexpected)
+
+
+# whole markers only: a bare "c5b" also occurs in checkout paths and session ids
+_LEAK_MARKERS = (
+    "EmbedPathC5b",
+    "EmbedNamedC5b",
+    "EmbedBareC5b",
+    "EmbedFragC5b",
+    "final-c5.example",
+    "UserC5b",
+    "PassC5b",
+    "PathC5b",
+    "LastC5b",
+    "NamedC5b",
+    "BareC5b",
+    "FragC5b",
+    "CookieFileC5b",
+    "CookieC5b",
+    "AuthC5b",
+    "BodyC5b",
+    "ReasonC5b",
+    "IdC5b",
+    "FreeC5b",
+)
+_LEAK_RE = re.compile("|".join(map(re.escape, _LEAK_MARKERS)), re.IGNORECASE)
+
+
+@pytest.fixture
+def leaked_markers() -> Callable[..., list[str]]:
+    """Finds _LEAK_MARKERS and yt-dlp exceptions, also in a suppressed ``__context__``."""
+
+    def _find(*shown: object) -> list[str]:
+        pending, seen, texts, foreign = list(shown), [], [], set()
+        while pending:
+            current = pending.pop()
+            if not isinstance(current, BaseException):
+                texts.append(str(current))
+                continue
+            if any(current is exc for exc in seen):
+                continue
+            seen.append(current)
+            if type(current).__module__.startswith("yt_dlp"):
+                foreign.add(type(current).__name__)
+            texts += [str(current), repr(current), repr(current.args), repr(vars(current))]
+            texts += traceback.format_exception(current)
+            pending += [exc for exc in (current.__cause__, current.__context__) if exc is not None]
+        return sorted({match.lower() for match in _LEAK_RE.findall("\n".join(texts))} | foreign)
+
+    return _find
 
 
 @pytest.fixture
