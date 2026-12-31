@@ -2,7 +2,7 @@
 
 from alt_ani_cli.args import CliOptions
 from alt_ani_cli.content import CONTENT
-from alt_ani_cli.player import mpv, vlc
+from alt_ani_cli.player import mpv, vlc, writes_mpv_log
 from alt_ani_cli.player.runner import PlayResult
 from alt_ani_cli.ui import progress
 from alt_ani_core import diagnostics
@@ -48,10 +48,9 @@ def report_playback(result: PlayResult, options: CliOptions, title: str) -> None
         progress.success(_PROG["playing"].format(kind=kind, title=title))
 
     mpv_log: str | None = None
-    if kind == "mpv":
-        log_file = mpv.log_file()
-        mpv_log = str(log_file)
-        progress.info(_PROG["mpv_log_hint"].format(path=log_file))
+    if writes_mpv_log(kind, options.mpv_log):
+        mpv_log = str(mpv.log_file())
+        progress.info(_PROG["mpv_log_hint"].format(path=mpv_log))
 
     diagnostics.playback_result(
         kind=kind,

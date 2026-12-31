@@ -219,6 +219,35 @@ class TestInteractiveFlow:
         assert all(f"/xhr/{picked['player'].online_id}/" in url for url in xhr_urls)
 
 
+@pytest.mark.unit
+class TestMpvLogInTheLoop:
+    @pytest.mark.parametrize("mpv_log", [False, True], ids=["default", "mpv-log"])
+    @pytest.mark.parametrize("resume", [False, True], ids=["url", "resume"])
+    def test_every_episode_follows_the_flag(self, make_engine, cli_paths, shinden, player_processes, mpv_log, resume):
+        for ep in (EP1, EP2):
+            shinden.episode(ep, episode_html([PLAYER]))
+        shinden.player(PLAYER)
+        engine = make_engine(xhr_backend="api4")
+        engine.history.record_watch(SERIES_REF, 0.5)
+        source = {"resume": True} if resume else {"url": "https://shinden.pl/series/1-fate"}
+        with (
+            patch("alt_ani_cli.ui.progress.spinner", noop_spinner),
+            patch("alt_ani_cli.ui.progress.warn") as mock_warn,
+            patch("alt_ani_core.shinden.series.list_episodes", return_value=EpisodeListing(SERIES_REF, [EP1, EP2])),
+            patch("alt_ani_cli.ui.menus.select_series_from_history", return_value=(SERIES_REF, 0.5)),
+            patch("alt_ani_cli.ui.menus.select_episodes", side_effect=[[EP1, EP2], None, None, None]),
+            patch("alt_ani_cli.ui.menus.select_start_mode", return_value=None),
+            patch("alt_ani_cli.ui.menus.select_action", return_value="play"),
+            patch(_EXTRACT, return_value=STREAM),
+        ):
+            run_interactive(CliOptions(mpv_log=mpv_log, **source), engine, cli_paths)
+
+        logs = [[arg for arg in cmd if arg.startswith(("--log-file", "--msg-level"))] for cmd in player_processes.commands]
+        assert logs == [[f"--log-file={cli_paths.mpv_log}"] if mpv_log else []] * 2
+        warnings = [call.args[0] for call in mock_warn.call_args_list]
+        assert warnings == [CONTENT["progress"]["mpv_log_warning"]] * (2 if mpv_log else 0)
+
+
 class _AskedAgain(Exception):
     pass
 

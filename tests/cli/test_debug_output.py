@@ -153,17 +153,33 @@ class TestPlaybackConfirmed:
 class TestReportPlayback:
     _TITLE = "Fate — Odcinek 3"
 
-    def test_detached_reports_success_and_mpv_log(self, console, cli_paths, diag_events):
+    def test_detached_reports_success_without_an_mpv_log(self, console, diag_events, no_mpv_log_access):
         report_playback(PlayResult(rc=0, elapsed=0.0), CliOptions(), self._TITLE)
 
-        assert console.of("success") == [f"Odtwarzam w mpv: {self._TITLE}"]
-        assert any(str(cli_paths.mpv_log) in line for line in console.of("info"))
+        assert console.messages == [("success", f"Odtwarzam w mpv: {self._TITLE}")]
         assert diag_events == [
-            (
-                "playback_result",
-                {"kind": "mpv", "rc": 0, "elapsed": "0.000", "confirmed": True, "mpv_log": str(cli_paths.mpv_log)},
-            )
+            ("playback_result", {"kind": "mpv", "rc": 0, "elapsed": "0.000", "confirmed": True, "mpv_log": None})
         ]
+
+    @pytest.mark.parametrize(
+        ("no_detach", "result", "level"),
+        [
+            (False, PlayResult(rc=0, elapsed=0.0), "success"),
+            (True, PlayResult(rc=0, elapsed=5.0), "success"),
+            (True, PlayResult(rc=0, elapsed=0.4), "warn"),
+            (True, PlayResult(rc=2, elapsed=5.0), "error"),
+        ],
+        ids=["detached", "attached", "fast-exit", "failure"],
+    )
+    def test_requested_mpv_log_is_reported_whatever_the_outcome(
+        self, console, cli_paths, diag_events, no_detach, result, level
+    ):
+        report_playback(result, CliOptions(no_detach=no_detach, mpv_log=True), self._TITLE)
+
+        assert [kind for kind, _ in console.messages] == [level, "info"]
+        assert console.of("info") == [f"Ścieżka logu mpv: {cli_paths.mpv_log}"]
+        assert not cli_paths.mpv_log.exists()
+        assert diag_events[0][1]["mpv_log"] == str(cli_paths.mpv_log)
 
     def test_attached_nonzero_exit_is_an_error(self, console, diag_events):
         report_playback(PlayResult(rc=3, elapsed=10.0), CliOptions(no_detach=True), self._TITLE)
@@ -189,8 +205,9 @@ class TestReportPlayback:
         assert console.of("error") == console.of("warn") == []
         assert diag_events[0][1]["confirmed"] is True
 
-    def test_vlc_has_no_mpv_log_hint(self, console, diag_events):
-        report_playback(PlayResult(rc=0, elapsed=0.0), CliOptions(vlc=True), self._TITLE)
+    @pytest.mark.parametrize("mpv_log", [False, True])
+    def test_vlc_has_no_mpv_log_hint(self, console, diag_events, no_mpv_log_access, mpv_log):
+        report_playback(PlayResult(rc=0, elapsed=0.0), CliOptions(vlc=True, mpv_log=mpv_log), self._TITLE)
 
         assert console.of("success") == [f"Odtwarzam w vlc: {self._TITLE}"]
         assert console.of("info") == []

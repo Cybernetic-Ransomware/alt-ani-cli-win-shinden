@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 import pytest
 
-from alt_ani_cli.content import EXCEPTIONS_PL
+from alt_ani_cli.content import CONTENT, EXCEPTIONS_PL
 from alt_ani_cli.noninteractive import run
 from alt_ani_core import diagnostics, download
 from alt_ani_core.config import GUEST_AUTH, SHINDEN_API_BASE, SHINDEN_XHR_BASE, ExtractOptions
@@ -411,7 +411,12 @@ class TestNoninteractiveWatch:
 
         variant = actions.play.call_args.args[0]
         assert variant is actions.extract.return_value.default
-        assert actions.play.call_args.kwargs == {"kind": "mpv", "title": "Fate — Odcinek 1", "no_detach": False}
+        assert actions.play.call_args.kwargs == {
+            "kind": "mpv",
+            "title": "Fate — Odcinek 1",
+            "no_detach": False,
+            "mpv_log": False,
+        }
         assert console.of("success") == ["Odtwarzam w mpv: Fate — Odcinek 1"]
         assert _last_watched(history) == [1.0]
 
@@ -974,6 +979,116 @@ class TestNoninteractiveXhrStop:
         assert result.code is None
         assert xhr_site.shown_ids == ["22", "22"]
         assert actions.play.call_count == 2
+
+
+_MPV_LOG_WARNING = CONTENT["progress"]["mpv_log_warning"]
+_STREAM_MARKERS = {
+    "Cookie": "sid=COOKIE_MARK",
+    "Authorization": "Bearer AUTH_MARK",
+    "Referer": "https://embed.example/REFERER_MARK",
+    "User-Agent": "UA_MARK",
+}
+
+
+@pytest.mark.unit
+class TestMainMpvLog:
+    @pytest.fixture
+    def play_two(self, site, run_main, console, player_processes):
+        site.series([_EP1, _EP2])
+        for ep in (_EP1, _EP2):
+            site.episode(ep, [_PLAYER_A])
+        player_processes.on_start = lambda: console.messages.append(("start", ""))
+        stream = make_stream("https://cdn.example/URL_MARK/master.m3u8?t=TOKEN_MARK", headers=_STREAM_MARKERS, ext="m3u8")
+
+        def _run(*flags):
+            with patch("alt_ani_core.services.episode_session.extract.resolve", return_value=stream):
+                return run_main(["--url", SERIES_URL, "-e", "1-2", *flags])
+
+        return _run
+
+    @staticmethod
+    def _results(log: str) -> list[str]:
+        return [line for line in log.splitlines() if "event=playback_result" in line]
+
+    @pytest.mark.parametrize(
+        ("flags", "logged"),
+        [
+            ([], False),
+            (["--no-detach"], False),
+            (["--mpv-log"], True),
+            (["--mpv-log", "--no-detach"], True),
+            (["--vlc"], False),
+            (["--vlc", "--mpv-log"], False),
+        ],
+        ids=["mpv", "attached", "mpv-log", "mpv-log-attached", "vlc", "vlc-mpv-log"],
+    )
+    def test_every_episode_follows_the_flag(
+        self, flags, logged, play_two, player_processes, console, cli_paths, capsys, diag_log
+    ):
+        assert play_two(*flags).code is None
+
+        assert len(player_processes.commands) == 2
+        for command in player_processes.commands:
+            log_args = [arg for arg in command if arg.startswith(("--log-file", "--msg-level"))]
+            assert log_args == ([f"--log-file={cli_paths.mpv_log}"] if logged else [])
+            assert any("TOKEN_MARK" in arg for arg in command)
+
+        hint = ("info", f"Ścieżka logu mpv: {cli_paths.mpv_log}")
+        starts = [i for i, (level, _) in enumerate(console.messages) if level == "start"]
+        assert [console.messages[i - 1] == ("warn", _MPV_LOG_WARNING) for i in starts] == [logged] * 2
+        assert [console.messages[i + 2 : i + 3] == [hint] for i in starts] == [logged] * 2
+        assert console.of("warn").count(_MPV_LOG_WARNING) == console.messages.count(hint) == (2 if logged else 0)
+
+        captured, log = capsys.readouterr(), diag_log()
+        kind, elapsed = "vlc" if "--vlc" in flags else "mpv", "5.000" if "--no-detach" in flags else "0.000"
+        results = self._results(log)
+        assert len(results) == 2
+        for line in results:
+            assert f"kind={kind} rc=0 elapsed={elapsed} confirmed=True" in line
+            assert ("mpv_log=" in line) is logged
+            assert (str(cli_paths.mpv_log) in line) is logged
+        assert "_MARK" not in captured.out + captured.err + console.text + log
+        assert [entry.last_ep for entry in _watch_history(cli_paths)] == [2.0]
+
+    @pytest.mark.parametrize(("rc", "seconds"), [(2, 5.0), (0, 0.5)], ids=["failure", "fast-exit"])
+    def test_unconfirmed_playback_still_points_to_the_log(
+        self, rc, seconds, play_two, player_processes, console, cli_paths, diag_log
+    ):
+        player_processes.rc, player_processes.seconds = rc, seconds
+        assert play_two("--mpv-log", "--no-detach").code is None
+        assert console.of("info").count(f"Ścieżka logu mpv: {cli_paths.mpv_log}") == 2
+        for line in self._results(diag_log()):
+            assert f"rc={rc} elapsed={seconds:.3f} confirmed=False" in line
+            assert str(cli_paths.mpv_log) in line
+        assert _watch_history(cli_paths) == []
+
+    def test_resumed_run_follows_the_flag(self, play_two, run_main, player_processes, cli_paths):
+        play_two("-e", "1")
+        with patch("alt_ani_core.services.episode_session.extract.resolve", return_value=make_stream()):
+            assert run_main(["-c", "--mpv-log"]).code is None
+        first, resumed = player_processes.commands
+        assert not any(arg.startswith("--log-file") for arg in first)
+        assert "--force-media-title=Fate — Odcinek 2" in resumed
+        assert f"--log-file={cli_paths.mpv_log}" in resumed
+
+    @pytest.mark.parametrize("flag", ["--debug", "-d"])
+    def test_runs_without_a_player_ignore_the_flag(
+        self, flag, play_two, player_processes, no_mpv_log_access, console, capsys, diag_log
+    ):
+        with patch("alt_ani_core.download.run", return_value=True):
+            assert play_two(flag, "--mpv-log").code is None
+        assert player_processes.commands == []
+        assert _MPV_LOG_WARNING not in console.of("warn")
+        assert "Ścieżka logu mpv" not in console.text
+        assert self._results(diag_log()) == []
+
+    def test_refused_url_gives_no_warning(self, site, run_main, player_processes, no_mpv_log_access, console):
+        site.series([_EP1])
+        site.episode(_EP1, [_PLAYER_A])
+        with patch("alt_ani_core.services.episode_session.extract.resolve", return_value=make_stream("/v.mp4")):
+            assert run_main(["--url", SERIES_URL, "--mpv-log"]).code == 1
+        assert player_processes.commands == []
+        assert console.of("warn") == []
 
 
 @pytest.mark.unit

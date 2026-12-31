@@ -100,19 +100,6 @@ class TestBuildMpv:
         assert mpv.log_file() == cli_paths.mpv_log
         assert cli_paths.mpv_log == cli_paths.cache_dir / "mpv-debug.log"
 
-    def test_no_detach_writes_verbose_log_file(self, cli_paths):
-        assert not cli_paths.cache_dir.exists()
-        cmd = build_mpv(_stream(), title="X", no_detach=True)
-        assert f"--log-file={cli_paths.mpv_log}" in cmd
-        assert "--msg-level=all=v" in cmd
-        assert cli_paths.cache_dir.is_dir()
-
-    def test_detached_mode_also_writes_log_file(self, cli_paths):
-        cmd = build_mpv(_stream(), title="X", no_detach=False)
-        assert f"--log-file={cli_paths.mpv_log}" in cmd
-        assert "--msg-level=all=v" in cmd
-        assert cli_paths.cache_dir.is_dir()
-
     def test_no_detach_omits_no_terminal_flag(self):
         cmd = build_mpv(_stream(), title="X", no_detach=True)
         assert "--no-terminal" not in cmd
@@ -120,6 +107,64 @@ class TestBuildMpv:
     def test_detached_mode_adds_no_terminal_flag(self):
         cmd = build_mpv(_stream(), title="X", no_detach=False)
         assert "--no-terminal" in cmd
+
+
+_HLS_OPTION = ["--demuxer-lavf-o-append=http_persistent=0"]
+
+
+@pytest.mark.unit
+class TestMpvLogOptIn:
+    @pytest.fixture(params=[False, True], ids=["detached", "attached"])
+    def no_detach(self, request):
+        return request.param
+
+    @pytest.fixture(
+        params=[
+            (StreamProtocol.PROGRESSIVE, "https://cdn.example.com/ep1.mp4", []),
+            (StreamProtocol.HLS, "https://cdn.example.com/master.m3u8", _HLS_OPTION),
+            (StreamProtocol.DASH, "https://cdn.example.com/manifest.mpd", []),
+        ],
+        ids=["mp4", "hls", "dash"],
+    )
+    def case(self, request, no_detach):
+        protocol, url, extra = request.param
+        base = [
+            "mpv.exe",
+            url,
+            "--force-media-title=X",
+            "--user-agent=TestUA",
+            "--referrer=https://shinden.pl/",
+            "--stream-lavf-o=reconnect=1,reconnect_streamed=1",
+            *extra,
+        ]
+        return _stream(url=url, protocol=protocol), base, [] if no_detach else ["--no-terminal"]
+
+    def test_default_command_has_no_logging_options(self, case, no_detach, no_mpv_log_access, cli_paths):
+        stream, base, terminal = case
+        assert build_mpv(stream, title="X", no_detach=no_detach) == [*base, *terminal]
+        assert not cli_paths.cache_dir.exists()
+
+    def test_flag_adds_exactly_one_log_file(self, case, no_detach, cli_paths):
+        stream, base, terminal = case
+        cmd = build_mpv(stream, title="X", no_detach=no_detach, mpv_log=True)
+        assert cmd == [*base, f"--log-file={cli_paths.mpv_log}", *terminal]
+        assert cli_paths.cache_dir.is_dir()
+        assert not cli_paths.mpv_log.exists()
+
+    def test_log_from_an_earlier_session_is_left_alone(self, no_detach, no_mpv_log_access, cli_paths):
+        cli_paths.cache_dir.mkdir(parents=True)
+        cli_paths.mpv_log.write_text("old session", encoding="utf-8")
+        before = cli_paths.mpv_log.stat()
+        build_mpv(_stream(), title="X", no_detach=no_detach)
+        after = cli_paths.mpv_log.stat()
+        assert cli_paths.mpv_log.read_text(encoding="utf-8") == "old session"
+        assert (after.st_mtime_ns, after.st_size) == (before.st_mtime_ns, before.st_size)
+
+    def test_path_with_spaces_stays_one_argument(self, tmp_path, monkeypatch):
+        log = tmp_path / "my cache dir" / "mpv-debug.log"
+        monkeypatch.setattr(mpv, "log_file", lambda: log)
+        assert build_mpv(_stream(), title="X", mpv_log=True).count(f"--log-file={log}") == 1
+        assert log.parent.is_dir()
 
 
 @pytest.mark.unit
@@ -238,6 +283,12 @@ class TestStreamUrlValidation:
         find.assert_not_called()
         assert not cli_paths.cache_dir.exists()
 
+    def test_invalid_url_is_refused_before_the_log_directory_is_created(self, no_mpv_log_access, cli_paths):
+        with patch("alt_ani_cli.player.mpv._find") as find, pytest.raises(InvalidStreamUrlError):
+            build_mpv(_stream(url="--script=/tmp/x.lua"), title="X", mpv_log=True)
+        find.assert_not_called()
+        assert not cli_paths.cache_dir.exists()
+
 
 @pytest.mark.unit
 class TestVlcUnsupportedHeaders:
@@ -258,3 +309,12 @@ class TestBuildCommand:
     def test_vlc_kind_builds_vlc_command_for_the_variant(self):
         variant = _stream()
         assert build_command("vlc", variant, title="X") == build_vlc(variant, title="X")
+
+    def test_mpv_log_reaches_the_mpv_builder(self, cli_paths):
+        assert f"--log-file={cli_paths.mpv_log}" in build_command("mpv", _stream(), title="X", mpv_log=True)
+
+    @pytest.mark.parametrize("no_detach", [True, False])
+    def test_vlc_ignores_mpv_log(self, no_detach, no_mpv_log_access, cli_paths):
+        cmd = build_command("vlc", _stream(), title="X", no_detach=no_detach, mpv_log=True)
+        assert cmd == build_vlc(_stream(), title="X")
+        assert not cli_paths.cache_dir.exists()

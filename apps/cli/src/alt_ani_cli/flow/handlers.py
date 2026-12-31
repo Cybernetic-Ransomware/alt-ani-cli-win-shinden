@@ -714,7 +714,9 @@ def handle_run_action(state: FlowState) -> ScreenResult:
     else:
         playback.warn_unsupported_headers(variant, args.player_kind)
         try:
-            result = player_runner.play(variant, kind=args.player_kind, title=title, no_detach=args.no_detach)
+            result = player_runner.play(
+                variant, kind=args.player_kind, title=title, no_detach=args.no_detach, mpv_log=args.mpv_log
+            )
         except InvalidStreamUrlError as exc:
             progress.error(error_text(exc))
             if len(resolved.stream.labels) > 1:

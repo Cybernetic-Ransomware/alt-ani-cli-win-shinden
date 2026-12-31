@@ -13,7 +13,6 @@ from alt_ani_core.models import StreamProtocol, StreamVariant
 
 
 def log_file() -> Path:
-    """Written on every run: playback glitches are intermittent and mpv.net's GUI subsystem hides stderr anyway."""
     return paths.load_paths().mpv_log
 
 
@@ -43,7 +42,7 @@ def _escape_header_value(value: str) -> str:
     return value.replace(",", "\\,")
 
 
-def build(stream: StreamVariant, *, title: str, no_detach: bool = False) -> list[str]:
+def build(stream: StreamVariant, *, title: str, no_detach: bool = False, mpv_log: bool = False) -> list[str]:
     require_player_url(stream.url)
     path = _find(no_detach=no_detach)
     cmd = [
@@ -63,10 +62,10 @@ def build(stream: StreamVariant, *, title: str, no_detach: bool = False) -> list
     cmd.append("--stream-lavf-o=reconnect=1,reconnect_streamed=1")
     if stream.protocol is StreamProtocol.HLS:
         cmd.append("--demuxer-lavf-o-append=http_persistent=0")
-    log = log_file()
-    log.parent.mkdir(parents=True, exist_ok=True)
-    cmd.append(f"--log-file={log}")
-    cmd.append("--msg-level=all=v")
+    if mpv_log:
+        log = log_file()
+        log.parent.mkdir(parents=True, exist_ok=True)
+        cmd.append(f"--log-file={log}")
     if not no_detach:
         cmd.append("--no-terminal")
     return cmd

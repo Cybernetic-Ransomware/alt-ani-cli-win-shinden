@@ -106,7 +106,8 @@ Run without arguments for an interactive wizard (search → select series → pi
 | `-q`, `--quality QUALITY` | Quality: `best`, `worst`, `1080p`, `720p` … (default: interactive menu; `best` with `-S` or when stdin is not a terminal) |
 | `-S`, `--select-nth N` | Auto-select N-th search result (1-based, skips menus); refused when results may be missing from the list |
 | `-v`, `--vlc` | Use VLC instead of mpv |
-| `--no-detach` | Run player in foreground (blocks terminal) |
+| `--no-detach` | Run player in foreground (blocks terminal) and show its messages; does not write a log file |
+| `--mpv-log` | Write mpv's log to a file (mpv only, off by default, no abbreviations); see [mpv log and privacy](#mpv-log-and-privacy) |
 | `--debug` | Print stream URLs, do not launch player |
 | `--player-name NAME` | Filter by player name (`CDA`, `Mp4upload`, …) |
 | `--lang {pl,jp,en}` | Filter by audio language |
@@ -150,6 +151,24 @@ alt-ani-cli --lang jp --subs pl berserk
 # CDA with age-gate — use browser cookies
 alt-ani-cli --cookies-browser chrome --url https://shinden.pl/series/...
 ```
+
+### mpv log and privacy
+
+`--no-detach` and `--mpv-log` are independent; use either one or both when playback misbehaves:
+
+```powershell
+# mpv messages in the terminal and a log file
+alt-ani-cli --no-detach --mpv-log -S 1 -e 1 soul eater
+```
+
+- `--mpv-log` writes `mpv-debug.log` in the cache directory: `%LOCALAPPDATA%\alt-ani-cli\alt-ani-cli\Cache` on Windows,
+  `~/.cache/alt-ani-cli` (or `$XDG_CACHE_HOME/alt-ani-cli`) on Linux. The file can contain full URLs, tokens, cookies and
+  credentials, so remove them before sharing it. VLC ignores the flag.
+- `--no-detach` leaves mpv's own messages in the terminal. When playback fails, mpv may print the full stream URL there,
+  including any token.
+
+Without `--mpv-log` the CLI does not ask mpv for a log file, but your own mpv configuration still can. Earlier versions wrote
+`mpv-debug.log` on every mpv run; an old file may remain after an update, and you can delete it by hand once mpv is closed.
 
 ### Resume from history
 

@@ -4,7 +4,9 @@ import time
 from dataclasses import dataclass
 from typing import Literal
 
-from alt_ani_cli.player import build_command
+from alt_ani_cli.content import CONTENT
+from alt_ani_cli.player import build_command, writes_mpv_log
+from alt_ani_cli.ui import progress
 from alt_ani_core.models import StreamVariant
 
 
@@ -20,8 +22,11 @@ def play(
     kind: Literal["mpv", "vlc"],
     title: str,
     no_detach: bool = False,
+    mpv_log: bool = False,
 ) -> PlayResult:
-    cmd = build_command(kind, stream, title=title, no_detach=no_detach)
+    cmd = build_command(kind, stream, title=title, no_detach=no_detach, mpv_log=mpv_log)
+    if writes_mpv_log(kind, mpv_log):
+        progress.warn(CONTENT["progress"]["mpv_log_warning"])
 
     if no_detach:
         start = time.monotonic()
