@@ -4,6 +4,7 @@ import dataclasses
 
 import pytest
 
+from alt_ani_cli import main as cli_main
 from alt_ani_cli import paths
 from alt_ani_cli.args import CliOptions, build_parser, parse_args
 from alt_ani_core.config import DEFAULT_ANTIBOT_DELAY_SEC, AccessConfig, EngineConfig, ExtractOptions
@@ -72,6 +73,87 @@ class TestArgParser:
     def test_parser_and_options_agree_on_every_field(self):
         namespace = vars(build_parser().parse_args([]))
         assert set(namespace) == {f.name for f in dataclasses.fields(CliOptions)}
+
+
+@pytest.mark.unit
+class TestMpvLogFlag:
+    def test_is_off_by_default(self):
+        assert parse_args(["--url", "u"]).mpv_log is False
+
+    @pytest.mark.parametrize("flags", [["--no-detach"], ["--debug"], ["--no-detach", "--debug"], ["--vlc"], ["-c"]])
+    def test_no_other_flag_turns_it_on(self, flags):
+        assert parse_args([*flags, "--url", "u"]).mpv_log is False
+
+    @pytest.mark.parametrize(
+        ("argv", "expected"),
+        [
+            (["--mpv-log"], CliOptions(mpv_log=True)),
+            (["--mpv-log", "--no-detach"], CliOptions(mpv_log=True, no_detach=True)),
+            (["--vlc", "--mpv-log"], CliOptions(mpv_log=True, vlc=True)),
+            (["-c", "--mpv-log"], CliOptions(mpv_log=True, resume=True)),
+            (["fate", "--mpv-log", "-e", "1"], CliOptions(mpv_log=True, query=("fate",), episode="1")),
+        ],
+    )
+    def test_full_flag_combines_with_other_options(self, argv, expected):
+        assert parse_args(argv) == expected
+
+    @pytest.mark.parametrize("flag", ["--m", "--mp", "--mpv", "--mpv-", "--mpv-l", "--mpv-lo"])
+    @pytest.mark.parametrize("source", ["argv", "sys.argv"])
+    def test_abbreviation_is_a_parser_error_before_anything_starts(
+        self, flag, source, monkeypatch, capsys, player_processes, cli_paths
+    ):
+        argv = ["--url", "https://shinden.pl/series/1?token=SECRET", flag]
+        monkeypatch.setattr("sys.argv", ["alt-ani-cli", *argv])
+        with pytest.raises(SystemExit) as exc:
+            cli_main.main(argv if source == "argv" else None)
+        assert exc.value.code == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert f"{flag}." in captured.err.splitlines()[-1]
+        assert "SECRET" not in captured.err
+        assert player_processes.commands == []
+        assert not cli_paths.state_dir.exists() and not cli_paths.cache_dir.exists()
+
+    def test_abbreviation_is_refused_next_to_the_full_flag(self):
+        with pytest.raises(SystemExit):
+            parse_args(["--mpv-log", "--mpv", "fate"])
+
+    @pytest.mark.parametrize("arg", ["--mpv-log=x", "--mpv=x", "--mpv-logs"])
+    def test_other_spellings_are_refused(self, arg):
+        with pytest.raises(SystemExit) as exc:
+            parse_args([arg])
+        assert exc.value.code == 2
+
+    def test_full_flag_is_read_from_sys_argv(self, monkeypatch):
+        monkeypatch.setattr("sys.argv", ["alt-ani-cli", "--mpv-log"])
+        assert parse_args().mpv_log is True
+
+    @pytest.mark.parametrize("word", ["--mpv-log", "--mpv"])
+    def test_words_after_the_separator_belong_to_the_query(self, word):
+        assert parse_args(["--", word]) == CliOptions(query=(word,))
+
+    def test_query_after_the_separator_does_not_authorise_an_abbreviation(self):
+        with pytest.raises(SystemExit):
+            parse_args(["--mpv", "--", "--mpv-log"])
+
+    @pytest.mark.parametrize(
+        ("argv", "expected"),
+        [
+            (["--no-det"], CliOptions(no_detach=True)),
+            (["--vl"], CliOptions(vlc=True)),
+            (["--deb"], CliOptions(debug=True)),
+            (["--qual", "720p"], CliOptions(quality="720p")),
+        ],
+    )
+    def test_other_options_keep_their_abbreviations(self, argv, expected):
+        assert parse_args(argv) == expected
+
+    def test_help_lists_the_full_flag_only(self, capsys):
+        with pytest.raises(SystemExit) as exc:
+            parse_args(["--help"])
+        assert exc.value.code == 0
+        words = capsys.readouterr().out.replace("[", " ").replace("]", " ").split()
+        assert {word for word in words if word.startswith("--m")} == {"--mpv-log"}
 
 
 @pytest.mark.unit

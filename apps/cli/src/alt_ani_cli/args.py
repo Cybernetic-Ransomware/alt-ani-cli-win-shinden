@@ -31,6 +31,7 @@ class CliOptions:
     show_sources: bool = False
     cookies_file: str | None = None
     cookies_browser: str | None = None
+    mpv_log: bool = False
 
     @property
     def source_filter(self) -> SourceFilter:
@@ -43,6 +44,11 @@ class CliOptions:
     @property
     def player_kind(self) -> Literal["mpv", "vlc"]:
         return "vlc" if self.vlc else "mpv"
+
+
+class _RejectMpvLogAbbreviation(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None) -> None:
+        parser.error(_CLI["errors"]["mpv_log_abbreviated"].format(option=option_string))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -68,6 +74,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     p.add_argument("-v", "--vlc", action="store_true", help=h["vlc"])
     p.add_argument("--no-detach", action="store_true", help=h["no_detach"])
+    p.add_argument("--mpv-log", action="store_true", help=h["mpv_log"])
+    # argparse would accept any unique prefix, and only the full flag may allow writing secrets to a file
+    p.add_argument(
+        *("--mpv-log"[:end] for end in range(len("--m"), len("--mpv-log"))),
+        action=_RejectMpvLogAbbreviation,
+        nargs=0,
+        dest=argparse.SUPPRESS,
+        default=argparse.SUPPRESS,
+        help=argparse.SUPPRESS,
+    )
     p.add_argument("--debug", action="store_true", help=h["debug"])
 
     p.add_argument("--player-name", metavar="NAME", help=h["player_name"])

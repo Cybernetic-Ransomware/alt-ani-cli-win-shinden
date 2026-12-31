@@ -1,8 +1,11 @@
 import logging
 import socket
+import subprocess
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import suppress
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 from urllib.parse import urlsplit
 
 import pytest
@@ -11,6 +14,7 @@ from curl_cffi.curl import Curl
 
 from alt_ani_cli import paths
 from alt_ani_cli.paths import CliPaths
+from alt_ani_cli.player import mpv, runner, vlc
 from alt_ani_core import diagnostics
 from alt_ani_core.config import EngineConfig
 from alt_ani_core.services.engine import Engine
@@ -92,6 +96,45 @@ def _no_outbound_network(request, monkeypatch):
         return
     monkeypatch.setattr(Curl, "perform", _blocked)
     monkeypatch.setattr(socket.socket, "connect", _blocked)
+
+
+class PlayerProcesses:
+    def __init__(self) -> None:
+        self.rc = 0
+        self.seconds = 5.0
+        self.now = 0.0
+        self.on_start: Callable[[], None] = lambda: None
+        self.run = MagicMock(side_effect=self._run)
+        self.popen = MagicMock(side_effect=lambda *_args, **_kwargs: self.on_start())
+
+    def _run(self, _cmd) -> SimpleNamespace:
+        self.on_start()
+        self.now += self.seconds
+        return SimpleNamespace(returncode=self.rc)
+
+    @property
+    def commands(self) -> list[list[str]]:
+        return [call.args[0] for call in (*self.run.call_args_list, *self.popen.call_args_list)]
+
+
+@pytest.fixture
+def player_processes(monkeypatch) -> PlayerProcesses:
+    """Patches names inside the runner module, so other subprocess and clock users stay real."""
+    processes = PlayerProcesses()
+    fake = MagicMock(spec=subprocess, run=processes.run, Popen=processes.popen, DEVNULL=subprocess.DEVNULL)
+    monkeypatch.setattr(runner, "subprocess", fake)
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: processes.now))
+    monkeypatch.setattr(mpv, "_find", lambda **_kwargs: "mpv")
+    monkeypatch.setattr(vlc, "_find", lambda: "vlc")
+    return processes
+
+
+@pytest.fixture
+def no_mpv_log_access(monkeypatch) -> None:
+    def _unexpected():
+        raise AssertionError("the mpv log path was looked up while logging is off")
+
+    monkeypatch.setattr(mpv, "log_file", _unexpected)
 
 
 @pytest.fixture

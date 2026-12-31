@@ -23,7 +23,8 @@ cli:
     quality: 'Preferowana jakość: "best", "worst", "1080p", "720p" … (domyślnie: menu interaktywne lub "best").'
     select_nth: "Automatycznie wybierz N-ty wynik wyszukiwania (1-bazowy)."
     vlc: "Użyj vlc.exe zamiast mpv.exe."
-    no_detach: "Uruchom player na pierwszym planie (blokuje terminal)."
+    no_detach: "Uruchom player na pierwszym planie (blokuje terminal). Komunikaty playera trafiają do terminala, a przy błędzie mogą ujawnić URL strumienia. Nie włącza zapisu do pliku."
+    mpv_log: "Zapisz log mpv do pliku mpv-debug.log w katalogu cache (tylko mpv). Log może zawierać pełne URL-e, tokeny, ciasteczka i dane uwierzytelniające."
     debug: "Wypisz bezpośrednie linki wideo, nie uruchamiaj playera."
     player_name: 'Filtruj po nazwie playera: "CDA", "Mp4upload", "Sibnet" …'
     lang: "Filtruj po języku audio (lang_audio)."
@@ -34,6 +35,7 @@ cli:
     show_sources: "Pokaż realny host każdego playera na liście (tryb interaktywny; kosztowne — ~7 s na player przez antibota shinden)."
   errors:
     missing_input: "Podaj tytuł do wyszukania, URL (--url) lub użyj -c."
+    mpv_log_abbreviated: "Log mpv włącza tylko pełna flaga --mpv-log, nie skrót {option}."
 
 progress:
   searching: "Szukam: {query}"
@@ -112,7 +114,8 @@ progress:
   playing: "Odtwarzam w {kind}: {title}"
   playing_failed: "Player {kind} zakończył się kodem {rc}: {title}"
   playing_unconfirmed: "Player {kind} zakończył się natychmiast (rc=0, {secs:.1f}s) — nie mogę potwierdzić, czy {title} faktycznie się odtworzyło."
-  mpv_log_hint: "Log mpv (verbose): {path}"
+  mpv_log_warning: "Log mpv może zawierać pełne URL-e, tokeny, ciasteczka i dane uwierzytelniające. Przed udostępnieniem usuń dane wrażliwe."
+  mpv_log_hint: "Ścieżka logu mpv: {path}"
   diagnostics_log_hint: "Log diagnostyczny sesji: {path}"
 
 download:

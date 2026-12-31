@@ -1,3 +1,4 @@
+import shlex
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -7,6 +8,7 @@ from alt_ani_cli.content import CONTENT, EXCEPTIONS_PL
 from alt_ani_cli.flow.handlers import HANDLERS, handle_run_action
 from alt_ani_cli.flow.state import BACK, Screen
 from alt_ani_cli.player.runner import PlayResult
+from alt_ani_core import diagnostics
 from alt_ani_core.errors import DownloadFailedError, DownloadTargetError, PlayerNotFoundError
 from alt_ani_core.models import EpisodeListing
 from alt_ani_core.testing import make_stream
@@ -110,38 +112,22 @@ class TestHandleRunActionPlaybackReporting:
         mock_error.assert_not_called()
         mock_warn.assert_not_called()
 
-    def test_no_detach_mpv_reports_log_file_hint(self):
-        state = _play_state(no_detach=True, vlc=False)
+    @pytest.mark.parametrize("no_detach", [True, False], ids=["attached", "detached"])
+    @pytest.mark.parametrize(
+        ("flags", "hinted"),
+        [({}, False), ({"mpv_log": True}, True), ({"vlc": True}, False), ({"vlc": True, "mpv_log": True}, False)],
+        ids=["mpv", "mpv-log", "vlc", "vlc-mpv-log"],
+    )
+    def test_log_path_hint_only_for_mpv_with_the_flag(self, no_detach, flags, hinted):
+        state = _play_state(no_detach=no_detach, **flags)
         with (
             patch("alt_ani_cli.player.runner.play", return_value=PlayResult(rc=0, elapsed=5.0)),
             patch("alt_ani_cli.ui.progress.success"),
             patch("alt_ani_cli.ui.progress.info") as mock_info,
         ):
             handle_run_action(state)
-        mock_info.assert_called_once()
-        assert str(state.paths.mpv_log) in mock_info.call_args[0][0]
-        assert "mpv-debug.log" in mock_info.call_args[0][0]
-
-    def test_no_detach_vlc_does_not_report_mpv_log_hint(self):
-        state = _play_state(no_detach=True, vlc=True)
-        with (
-            patch("alt_ani_cli.player.runner.play", return_value=PlayResult(rc=0, elapsed=5.0)),
-            patch("alt_ani_cli.ui.progress.success"),
-            patch("alt_ani_cli.ui.progress.info") as mock_info,
-        ):
-            handle_run_action(state)
-        mock_info.assert_not_called()
-
-    def test_detached_mode_also_reports_log_file_hint(self):
-        state = _play_state(no_detach=False, vlc=False)
-        with (
-            patch("alt_ani_cli.player.runner.play", return_value=PlayResult(rc=0, elapsed=0.0)),
-            patch("alt_ani_cli.ui.progress.success"),
-            patch("alt_ani_cli.ui.progress.info") as mock_info,
-        ):
-            handle_run_action(state)
-        mock_info.assert_called_once()
-        assert "mpv-debug.log" in mock_info.call_args[0][0]
+        expected = [_PROG["mpv_log_hint"].format(path=state.paths.mpv_log)] if hinted else []
+        assert [call.args[0] for call in mock_info.call_args_list] == expected
 
     @pytest.mark.parametrize(("vlc", "kind"), [(False, "mpv"), (True, "vlc")])
     def test_player_gets_the_chosen_variant_and_title(self, vlc, kind):
@@ -151,7 +137,7 @@ class TestHandleRunActionPlaybackReporting:
             patch("alt_ani_cli.flow.handlers.playback.report_playback") as mock_report,
         ):
             handle_run_action(state)
-        mock_play.assert_called_once_with(STREAM.default, kind=kind, title="Fate — Odcinek 1", no_detach=True)
+        mock_play.assert_called_once_with(STREAM.default, kind=kind, title="Fate — Odcinek 1", no_detach=True, mpv_log=False)
         mock_report.assert_called_once_with(PlayResult(rc=0, elapsed=5.0), state.options, "Fate — Odcinek 1")
 
     @pytest.mark.parametrize(("vlc", "warned"), [(True, True), (False, False)])
@@ -185,6 +171,74 @@ class TestHandleRunActionPlaybackReporting:
         ):
             handle_run_action(state)
         assert mock_play.call_args.args[0].url == url
+
+
+@pytest.mark.unit
+class TestHandleRunActionMpvLog:
+    @pytest.fixture
+    def shown(self, monkeypatch, player_processes):
+        seen: list[str] = []
+        for level in ("info", "success", "warn", "error"):
+            monkeypatch.setattr(f"alt_ani_cli.ui.progress.{level}", lambda msg, _level=level: seen.append(f"{_level}:{msg}"))
+        player_processes.on_start = lambda: seen.append("start")
+        return seen
+
+    @pytest.fixture
+    def session_log(self, cli_paths):
+        path = diagnostics.configure(cli_paths.diagnostics_dir)
+        return lambda: [
+            dict(token.split("=", 1) for token in shlex.split(line) if "=" in token)
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if "event=playback_result" in line
+        ]
+
+    @pytest.mark.parametrize(
+        ("no_detach", "rc", "seconds", "outcome", "elapsed", "watched"),
+        [
+            (False, 0, 0.0, "success", "0.000", True),
+            (True, 0, 5.0, "success", "5.000", True),
+            (True, 0, 0.5, "warn", "0.500", False),
+            (True, 2, 5.0, "error", "5.000", False),
+        ],
+        ids=["detached", "attached", "fast-exit", "failure"],
+    )
+    @pytest.mark.parametrize("flags", [{}, {"mpv_log": True}], ids=["default", "mpv-log"])
+    def test_log_is_announced_and_recorded_only_on_request(
+        self, player_processes, shown, session_log, cli_paths, flags, no_detach, rc, seconds, outcome, elapsed, watched
+    ):
+        player_processes.rc, player_processes.seconds = rc, seconds
+        state = _play_state(no_detach=no_detach, **flags)
+        assert handle_run_action(state) is Screen.EPISODE_DISPATCH
+
+        [command] = player_processes.commands
+        log_args = [arg for arg in command if arg.startswith(("--log-file", "--msg-level"))]
+        fields = {"event": "playback_result", "kind": "mpv", "rc": str(rc), "elapsed": elapsed, "confirmed": str(watched)}
+        if flags:
+            assert log_args == [f"--log-file={cli_paths.mpv_log}"]
+            assert shown[:2] == [f"warn:{_PROG['mpv_log_warning']}", "start"]
+            assert shown[2].startswith(f"{outcome}:")
+            assert shown[3:] == [f"info:{_PROG['mpv_log_hint'].format(path=cli_paths.mpv_log)}"]
+            assert session_log() == [fields | {"mpv_log": str(cli_paths.mpv_log)}]
+        else:
+            assert log_args == []
+            assert shown[0] == "start"
+            assert [entry.split(":")[0] for entry in shown[1:]] == [outcome]
+            assert session_log() == [fields]
+        assert state.engine.history.watch_calls == ([(SERIES_REF, EP1.number)] if watched else [])
+        assert (EP1.number in state.completed_eps) is watched
+
+    def test_vlc_ignores_the_flag(self, player_processes, shown, session_log, no_mpv_log_access):
+        handle_run_action(_play_state(vlc=True, mpv_log=True))
+        assert player_processes.commands[0][0] == "vlc"
+        assert not any("log" in arg for arg in player_processes.commands[0])
+        assert [entry.split(":")[0] for entry in shown] == ["start", "success"]
+        assert "mpv_log" not in session_log()[0]
+
+    @pytest.mark.parametrize("action", ["debug", "download"])
+    def test_other_actions_ignore_the_flag(self, player_processes, shown, session_log, no_mpv_log_access, action):
+        with patch("alt_ani_cli.flow.handlers.playback.print_debug"), patch(_DOWNLOAD_RUN):
+            handle_run_action(_play_state(episode_action=action, mpv_log=True))
+        assert (player_processes.commands, shown, session_log()) == ([], [], [])
 
 
 @pytest.mark.unit

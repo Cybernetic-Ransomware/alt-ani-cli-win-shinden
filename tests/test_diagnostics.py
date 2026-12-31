@@ -238,6 +238,13 @@ class TestEventEmission:
         assert str(mpv_log) in content
         assert "https://" not in content
 
+    def test_playback_result_without_an_mpv_log_omits_the_field(self, log_path):
+        diagnostics.playback_result(kind="mpv", rc=0, elapsed=5.0, confirmed=True, mpv_log=None)
+
+        content = log_path.read_text(encoding="utf-8")
+        assert "event=playback_result kind=mpv rc=0 elapsed=5.000 confirmed=True" in content
+        assert "mpv_log" not in content
+
     def test_download_result_records_host_and_exception_class_only(self, log_path):
         diagnostics.download_result("vidara.to", ok=False, exc="DownloadFailedError")
 
