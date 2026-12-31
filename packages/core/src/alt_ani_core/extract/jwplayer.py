@@ -117,4 +117,4 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
     if url:
         return single_stream(url, {"Referer": embed_url, "User-Agent": USER_AGENT}, protocol or sniff_protocol(url))
 
-    raise ExtractError(EXCEPTIONS["jwplayer"]["no_video_url"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)
+    raise ExtractError(EXCEPTIONS["jwplayer"]["no_video_url"], CATEGORY_PARSER_DRIFT)

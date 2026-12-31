@@ -221,4 +221,4 @@ class TestResolveAgainstFinalDocument:
         assert exc_info.value.category == CATEGORY_PARSER_DRIFT
         assert len(transport.requests) == 1
         shown = "".join(traceback.format_exception(exc_info.value))
-        assert [s for s in ("DOC_SECRET", "DOC_FRAGMENT", "MEDIA_TOKEN", "b.example") if s in shown] == []
+        assert [s for s in ("EMBED_SECRET", "DOC_SECRET", "DOC_FRAGMENT", "MEDIA_TOKEN", "b.example") if s in shown] == []

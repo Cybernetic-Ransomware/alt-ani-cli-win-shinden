@@ -43,4 +43,4 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
     if url:
         return single_stream(url, {"Referer": embed_url, "User-Agent": USER_AGENT}, StreamProtocol.PROGRESSIVE)
 
-    raise ExtractError(EXCEPTIONS["streamtape"]["no_token"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)
+    raise ExtractError(EXCEPTIONS["streamtape"]["no_token"], CATEGORY_PARSER_DRIFT)

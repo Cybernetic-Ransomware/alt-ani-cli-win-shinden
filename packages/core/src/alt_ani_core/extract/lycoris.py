@@ -28,7 +28,7 @@ def _embed_params(embed_url: str) -> tuple[str, str, str]:
     anime_id = (qs.get("id") or [""])[0].strip()
     episode = (qs.get("episode") or [""])[0].strip()
     if not parsed.scheme or not parsed.netloc or not anime_id or not episode:
-        raise ExtractError(EXCEPTIONS["lycoris"]["bad_embed_url"].format(embed_url=repr(embed_url)), CATEGORY_PARSER_DRIFT)
+        raise ExtractError(EXCEPTIONS["lycoris"]["bad_embed_url"], CATEGORY_PARSER_DRIFT)
 
     return f"{parsed.scheme}://{parsed.netloc}", anime_id, episode
 
@@ -51,7 +51,7 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
     episode_info = data.get("episodeInfo") if isinstance(data, dict) else None
     primary = episode_info.get("primarySource") if isinstance(episode_info, dict) else None
     if not isinstance(primary, dict):
-        raise ExtractError(EXCEPTIONS["lycoris"]["no_primary_source"].format(embed_url=repr(embed_url)), CATEGORY_NO_STREAM_URL)
+        raise ExtractError(EXCEPTIONS["lycoris"]["no_primary_source"], CATEGORY_NO_STREAM_URL)
 
     qualities = {label: url for key, label in _QUALITY_KEYS.items() if is_stream_url(url := primary.get(key))}
 
@@ -60,7 +60,7 @@ def resolve(embed_url: str, referer: str, transport: Transport) -> Stream:
         qualities.setdefault("source-mkv", source_mkv)
 
     if not qualities:
-        raise ExtractError(EXCEPTIONS["lycoris"]["no_stream_url"].format(embed_url=repr(embed_url)), CATEGORY_NO_STREAM_URL)
+        raise ExtractError(EXCEPTIONS["lycoris"]["no_stream_url"], CATEGORY_NO_STREAM_URL)
 
     headers = {"Referer": embed_url, "User-Agent": USER_AGENT}
     variants = tuple(

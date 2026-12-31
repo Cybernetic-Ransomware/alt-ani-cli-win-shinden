@@ -1,5 +1,7 @@
 import base64
+import errno
 import io
+import logging
 import traceback
 from unittest.mock import MagicMock, call
 
@@ -49,6 +51,18 @@ _EMBED_HOST_A = EmbedURL(url="https://hosta.example/e/a1", referer="https://shin
 _EMBED_HOST_B = EmbedURL(url="https://hostb.example/e/b1", referer="https://shinden.pl/")
 _EMBED_X_A = EmbedURL(url="https://hostx.example/e/a1", referer="https://shinden.pl/")
 _EMBED_X_B = EmbedURL(url="https://hostx.example/e/b1", referer="https://shinden.pl/")
+
+
+class _FullDisk(io.StringIO):
+    def __init__(self) -> None:
+        super().__init__()
+        self.refused: list[str] = []
+
+    def write(self, text: str) -> int:
+        if "event=resolve_result" in text and "ok=False" in text:
+            self.refused.append(text)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return super().write(text)
 
 
 def _no_stream(message: str = "all extractors failed", **failure) -> NoStreamError:
@@ -1062,6 +1076,49 @@ class TestRedaction:
         )
         (failed,) = sink.of(SourceAttemptFailed)
         assert MESSAGES["ytdlp"]["unknown"] in failed.redacted_text
+
+    def test_a_failed_log_write_does_not_print_the_embed_with_the_error_chain(
+        self, opened, transport, embed_seam, sink, tmp_path, monkeypatch, capsys, leaked_markers
+    ):
+        embed_seam.return_value = EmbedURL(
+            url="https://streamwish.com:8443/e/EmbedPathC5b?sig=EmbedNamedC5b&EmbedBareC5b#EmbedFragC5b",
+            referer="https://shinden.pl/",
+        )
+        transport.route("https://streamwish.com:8443/", "")
+        extract_info = MagicMock(return_value={})
+        monkeypatch.setattr(YoutubeDL, "extract_info", extract_info)
+        monkeypatch.setattr(logging, "raiseExceptions", True)
+        session = opened()[1]
+        log = diagnostics.configure(tmp_path / "diag")
+        disk = _FullDisk()
+        handler = logging.StreamHandler(disk)
+        diagnostics._logger.addHandler(handler)
+        try:
+            with pytest.raises(SourcesExhaustedError) as exc_info:
+                session.resolve(_PLAYER, policy=SINGLE)
+        finally:
+            diagnostics._logger.removeHandler(handler)
+            handler.close()
+
+        stderr, written = capsys.readouterr().err, log.read_text(encoding="utf-8")
+        assert len(disk.refused) == 1
+        assert "--- Logging error ---" in stderr and "OSError" in stderr
+        assert "ExtractError: jwplayer" in stderr and "NoStreamError" in stderr
+        assert leaked_markers(stderr, exc_info.value, written, sink.events) == []
+        assert "streamwish.com:8443" not in stderr + written + repr(sink.events)
+        native_text = MESSAGES["jwplayer"]["no_video_url"]
+        assert f"ExtractError: {native_text}\n" in stderr
+
+        extract_info.assert_called_once_with(embed_seam.return_value.url, download=False)
+        (result,) = [line for line in written.splitlines() if "event=resolve_result" in line]
+        fields = {"ok=False", "layer=jwplayer", "category=parser_drift", "fallback_layer=ytdlp"}
+        assert fields | {"fallback_category=no_stream_url"} <= set(result.split())
+        assert sink.of(EmbedResolved) == [EmbedResolved(redacted_url="streamwish.com")]
+        assert sink.of(ExtractorFallback) == [
+            ExtractorFallback(kind="extractor_fallback", host="streamwish.com", redacted_text=f"ExtractError: {native_text}")
+        ]
+        (failed,) = sink.of(SourceAttemptFailed)
+        assert failed.redacted_text == MESSAGES["extract"]["all_failed"].format(host="streamwish.com")
 
     def test_extractor_fallback_notice_is_forwarded_as_an_event(self, session, embed_seam, extract_seam, sink):
         embed_seam.return_value = _EMBED
