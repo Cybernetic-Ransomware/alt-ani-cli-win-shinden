@@ -28,7 +28,8 @@ class FakeResponse:
         try:
             return json_module.loads(self.text)
         except ValueError:
-            raise DecodeError(url=self.url) from None
+            error = DecodeError(url=self.url)
+        raise error from None
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:

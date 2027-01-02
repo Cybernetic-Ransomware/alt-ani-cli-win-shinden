@@ -128,6 +128,13 @@ _STREAMCASH_ANSWER = [
     pytest.param(
         streamcash,
         _STREAMCASH_EMBED,
+        _streamcash_page('["BodyC5b"'),
+        ("bad_config", CATEGORY_PARSER_DRIFT),
+        id="streamcash-invalid-json",
+    ),
+    pytest.param(
+        streamcash,
+        _STREAMCASH_EMBED,
         _streamcash_page(json.dumps({"typ": "application/x-mpegURL", "src": _BAD_MEDIA})),
         ("no_stream_url", CATEGORY_NO_STREAM_URL),
         id="streamcash-no-source",
