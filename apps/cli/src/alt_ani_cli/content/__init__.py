@@ -6,6 +6,7 @@ from alt_ani_core.errors import ShindenError, ShindenXhrError
 from alt_ani_core.messages import MESSAGES
 from alt_ani_core.models import EpisodeListing, SearchResults
 from alt_ani_core.redaction import redact_text
+from alt_ani_core.rules.xhr import xhr_report
 
 
 def load_content(file_name: str):
@@ -48,14 +49,15 @@ def search_incomplete_text(results: SearchResults) -> str:
 
 
 def access_blocked_text(number: float, exc: ShindenXhrError) -> str:
+    report = xhr_report(exc)
     causes = []
-    if exc.http_status is not None and exc.http_status >= 400:
-        causes.append(f"HTTP {exc.http_status}")
-    if exc.api_code is not None:
-        causes.append(f"kod: {exc.api_code}")
+    if report.http_status is not None and report.http_status >= 400:
+        causes.append(f"HTTP {report.http_status}")
+    if report.api_code is not None:
+        causes.append(f"kod: {report.api_code}")
     message = CONTENT["progress"]["access_blocked"].format(number=number, reason=", ".join(causes))
-    if exc.retry_after:
-        message = f"{message} {EXCEPTIONS_PL['api']['retry_after_hint'].format(seconds=exc.retry_after)}"
+    if report.retry_after:
+        message = f"{message} {EXCEPTIONS_PL['api']['retry_after_hint'].format(seconds=report.retry_after)}"
     return message
 
 

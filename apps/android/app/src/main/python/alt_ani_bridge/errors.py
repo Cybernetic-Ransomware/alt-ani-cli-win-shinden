@@ -3,6 +3,7 @@
 import re
 from typing import Any
 
+from alt_ani_bridge.error_params import attempt, coded_params, spec_of
 from alt_ani_core.errors import (
     AccessBlockedError,
     CriteriaMismatchError,
@@ -26,8 +27,7 @@ from alt_ani_core.errors import (
     UnknownRecordError,
 )
 from alt_ani_core.history.database import STORE_ERRORS
-from alt_ani_core.redaction import redact_text
-from alt_ani_core.rules.xhr import XhrOutcome, stop_message, xhr_outcome
+from alt_ani_core.rules.xhr import XhrOutcome, status_number, stop_message, xhr_outcome, xhr_report
 from alt_ani_core.transport.api import HttpStatusError, TransportError
 
 INVALID_INPUT = "invalid_input"
@@ -79,11 +79,13 @@ _BRIDGE_KINDS = {
     "storage.not_configured": STORAGE,
 }
 
-_WAITING_CODES = {"network.cellular_consent_required"}
+# tuples: a membership test on them never needs a hashable value
+_BLOCKS = ("cloudflare_challenge", "http_403")
+_TRANSPORT_CODES = ("network_error", "timeout", "decode_error", "http_error")
 
 
 class BridgeError(Exception):
-    """A request the bridge itself rejects: unknown ids, malformed payloads, missing platform pieces."""
+    """A request the bridge itself rejects; the client gets the contract's text for ``code``, never ``message``."""
 
     def __init__(self, code: str, message: str, **params: Any) -> None:
         super().__init__(message)
@@ -98,19 +100,49 @@ def _error(
     return {"code": code, "kind": kind, "retryable": retryable, "message": message, "params": params}
 
 
+def _bridge(exc: BridgeError) -> dict[str, Any]:
+    spec = spec_of(exc.code)
+    kind = _BRIDGE_KINDS.get(exc.code) if spec is not None else None
+    if spec is None or kind is None:
+        return _error("internal", INTERNAL, type(exc).__name__)
+    params = coded_params(exc.code, exc.params)
+    message = spec.message
+    if exc.code == "bad_request":
+        message = f"invalid request field {params.get('field') or '<request>'}: {params.get('problem', 'invalid')}"
+    return _error(exc.code, kind, message, params=params)
+
+
 def _xhr(exc: ShindenXhrError) -> dict[str, Any]:
-    outcome = xhr_outcome(exc)
+    outcome, report = xhr_outcome(exc), xhr_report(exc)
     return _error(
         f"xhr_{outcome.value}",
         UNAVAILABLE,
         stop_message(exc),
         retryable=outcome is XhrOutcome.SERVICE_UNAVAILABLE,
-        stage=exc.stage,
-        api_code=exc.api_code,
-        http_status=exc.http_status,
-        retry_after=exc.retry_after,
-        reason=exc.reason,
+        stage=report.stage,
+        api_code=report.api_code,
+        http_status=report.http_status,
+        retry_after=report.retry_after,
+        reason=report.reason,
     )
+
+
+def _http_status(exc: HttpStatusError) -> dict[str, Any]:
+    status = status_number(exc.status)
+    if status is None:
+        return _error("http_status", UNAVAILABLE, "HTTP error")
+    if status == 403:
+        return _error("access_blocked", ACCESS, "HTTP 403", block="http_403")
+    return _error("http_status", UNAVAILABLE, f"HTTP {status}", retryable=status >= 500, status=status)
+
+
+def _engine(exc: ShindenError) -> dict[str, Any]:
+    kind, spec = _engine_kind(exc), spec_of(exc.code)
+    if spec is None:
+        name = type(exc).__name__
+        return _error(_CAMEL.sub("_", name.removesuffix("Error")).lower(), kind, name)
+    code = str(exc.code)
+    return _error(code, kind, spec.message, retryable=code == "storage.unavailable", params=coded_params(code, exc.params))
 
 
 def _engine_kind(exc: ShindenError) -> str:
@@ -123,7 +155,7 @@ def _engine_kind(exc: ShindenError) -> str:
     if isinstance(exc, InteractionRequiredError):
         return WAITING
     if isinstance(exc, PlaybackBlockedError):
-        return WAITING if exc.code in _WAITING_CODES else UNAVAILABLE
+        return WAITING if exc.code == "network.cellular_consent_required" else UNAVAILABLE
     if isinstance(exc, StorageError):
         return STORAGE
     if isinstance(exc, ReloadLimitError | FreshResolveLimitError):
@@ -135,39 +167,32 @@ def _engine_kind(exc: ShindenError) -> str:
     return UNAVAILABLE
 
 
-def _scalars(params: Any) -> dict[str, Any]:
-    return {key: value for key, value in dict(params).items() if isinstance(value, str | int | float | bool | None)}
-
-
-def describe(exc: BaseException) -> dict[str, Any]:  # noqa: C901
+def describe(exc: BaseException) -> dict[str, Any]:
+    """Messages come from our own templates: an exception's text may hold a URL, a path or client input."""
     if isinstance(exc, OperationCancelled):
         return _error("cancelled", CANCELLED, "operation cancelled")
     if isinstance(exc, StaleSessionError):
         return _error("stale_session", CLOSED, "the engine's access changed or it was closed", retryable=True)
     if isinstance(exc, BridgeError):
-        return _error(exc.code, _BRIDGE_KINDS.get(exc.code, INTERNAL), str(exc), params=exc.params)
+        return _bridge(exc)
     if isinstance(exc, EngineClosedError):
-        return _error("engine_closed", CLOSED, str(exc))
+        return _error("engine_closed", CLOSED, "the engine is closed")
     if isinstance(exc, ShindenXhrError):
         return _xhr(exc)
     if isinstance(exc, AccessBlockedError):
-        return _error("access_blocked", ACCESS, redact_text(exc), block=exc.kind)
+        block = {"block": exc.kind} if exc.kind in _BLOCKS else {}
+        return _error("access_blocked", ACCESS, "the site blocked access to this page", params=block)
     if isinstance(exc, SourcesExhaustedError):
-        attempts = [{"online_id": a.source.online_id, "host": a.host, "error": a.error} for a in exc.attempts]
-        return _error("sources_exhausted", UNAVAILABLE, redact_text(exc), attempts=attempts)
+        attempts = [attempt(a.source.online_id, a.host, a.error) for a in exc.attempts]
+        return _error("sources_exhausted", UNAVAILABLE, "no source gave a stream", attempts=attempts)
     if isinstance(exc, HttpStatusError):
-        if exc.status == 403:
-            return _error("access_blocked", ACCESS, "HTTP 403", block="http_403")
-        return _error("http_status", UNAVAILABLE, f"HTTP {exc.status}", retryable=exc.status >= 500, status=exc.status)
+        return _http_status(exc)
     if isinstance(exc, TransportError):
-        return _error(exc.kind, UNAVAILABLE, exc.kind, retryable=True)
+        code = exc.kind if exc.kind in _TRANSPORT_CODES else TransportError.kind
+        return _error(code, UNAVAILABLE, code, retryable=True)
     if isinstance(exc, ShindenError):
-        code = exc.code or _CAMEL.sub("_", type(exc).__name__.removesuffix("Error")).lower()
-        kind = _engine_kind(exc)
-        retryable = kind == STORAGE and code == "storage.unavailable"
-        return _error(code, kind, redact_text(exc), retryable=retryable, params=_scalars(exc.params))
+        return _engine(exc)
     if isinstance(exc, STORE_ERRORS):
-        # the database file could not be read or written now (locked, full disk); its text may hold a path
+        # the database file could not be read or written now (locked, full disk)
         return _error("history.unavailable", STORAGE, type(exc).__name__, retryable=True)
-    # an unexpected exception's text may hold a URL or token, so only its type is reported
     return _error("internal", INTERNAL, type(exc).__name__)

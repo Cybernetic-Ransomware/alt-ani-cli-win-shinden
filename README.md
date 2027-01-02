@@ -307,6 +307,16 @@ It encodes the literal string `_guest_:0,5,21000000,255,4174293644` in Base64. A
 
 **Episode page token** — the default player API uses the short-lived token each episode page carries. It is kept in memory for that episode only and is never written to history, caches or the diagnostics log.
 
+**Diagnostics log and messages** — a player API error shows the server's code only when it is one of the six known block codes; any other code is left out. Series titles, episode titles and player names are written to the log, and shown in status messages, as they are, except for a part that becomes `<redacted>`:
+
+- an address with a scheme, one that starts with `//` and a host, or a host with a path and a query or fragment (`cdn.example/video?abc`);
+- the value of an `Authorization` (also `authorization=…`), `Cookie`, `Set-Cookie` or API key header, a JWT, or a pair such as `token=…`, whose value in straight quotes is hidden up to the closing quote, spaces included;
+- the word after `Basic` when it decodes to `user:password`, and the word after `Basic` or `Bearer` when it is built like a token: a digit between letters, an underscore, `=` padding, several inner capitals, 20 letters and digits in a row, or 16 characters with a digit.
+
+This recognises shapes, not secrets. An opaque token alone in a title, a short one after `Bearer` without such a shape (`Bearer abcdef`, `Bearer abc123`) or a path without a query looks like ordinary text and stays; an ordinary title built like one of the above is partly hidden. Menus of series, episodes and players, watch history and the title given to the player keep the exact text.
+
+A downloaded file is still named after the exact title, without most punctuation. When the title holds a part hidden by the rules above, messages about the file show `<redacted>` in place of the whole title (`…/<redacted> - ep1.mp4`), or `<redacted>` alone when the name on disk is not the expected one; the file on disk is not renamed. Read a log before sharing it, and remember that a folder listing shows the real names.
+
 ## Developer tools
 
 Scripts in `tools/` are used during development to inspect the shinden.pl API. They are not required for normal use.

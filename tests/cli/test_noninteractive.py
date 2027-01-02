@@ -3,6 +3,8 @@
 import html
 import io
 import json
+import sys
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -15,6 +17,8 @@ from yt_dlp.networking.exceptions import HTTPError
 
 from alt_ani_cli.content import CONTENT, EXCEPTIONS_PL
 from alt_ani_cli.noninteractive import run
+from alt_ani_cli.player.runner import PlayResult
+from alt_ani_cli.ui import progress
 from alt_ani_core import diagnostics, download
 from alt_ani_core.config import GUEST_AUTH, SHINDEN_API_BASE, SHINDEN_XHR_BASE, ExtractOptions
 from alt_ani_core.errors import DownloadFailedError, FilterMismatchError, IncompleteEpisodeListError, NoStreamError
@@ -31,11 +35,20 @@ from alt_ani_core.transport.api import NetworkError, TransportTimeout
 
 from .support import REF, SERIES_URL, TEST_TOKEN, episode, episodes_html, extracted_urls, options, player
 
+# tests/ has no top-level __init__.py, so pytest puts tests/ (not the repo root) on sys.path
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from tools.replay_failed_resolvers import parse_diagnostics_log  # noqa: E402
+
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "shinden"
 _EP1, _EP2 = episode(1), episode(2)
 _EPISODES = [episode(n) for n in (1, 2, 3, 4, 5)]
 _PLAYER_A = player("11", "PlayerA")
 _PLAYER_B = player("22", "PlayerB")
+# bound before the console fixture replaces them
+_RICH_LEVELS = {level: getattr(progress, level) for level in ("info", "success", "warn", "error")}
 
 
 def _events(content: str) -> list[str]:
@@ -885,6 +898,28 @@ def xhr_site(site, actions):
         yield site
 
 
+_MARKED_TITLE = "Fate https://cdn.example/v.mp4?sig=UrlC5g"
+
+
+@pytest.fixture
+def rich_output(console, monkeypatch, capsys):
+    """Undoes the console fixture, so progress prints through the real Rich consoles."""
+    monkeypatch.setenv("COLUMNS", "1000")
+    for name in ("_console", "_err_console"):
+        monkeypatch.setattr(progress, name, None)
+    for level, show in _RICH_LEVELS.items():
+        monkeypatch.setattr(progress, level, show)
+    return lambda: " ".join("".join(capsys.readouterr()).split())
+
+
+@pytest.fixture
+def marked_site(xhr_site):
+    xhr_site.series([replace(_EP1, title="Ep Authorization: Bearer AuthC5g")], title=_MARKED_TITLE)
+    xhr_site.embed("11", "https://host.example/e/11")
+    xhr_site.episode(_EP1, [replace(_PLAYER_A, player="Cookie: sid=CookieC5g")], token=None)
+    return xhr_site
+
+
 def _watch_history(cli_paths) -> list:
     return SqliteHistory(cli_paths.history_db).watch_entries()
 
@@ -940,6 +975,100 @@ class TestNoninteractiveXhrStop:
         for secret in (TEST_TOKEN, quote(TEST_TOKEN, safe=""), "auth="):
             assert secret not in diag_log()
             assert secret not in console.text
+
+    def test_unknown_server_code_is_reported_nowhere(self, xhr_site, run_main, console, capsys, diag_log):
+        error = {"code": "OpaqueC5g_X9.a-7", "message": "HiddenMessageC5g", "retry_after": 300}
+        xhr_site.xhr(FakeResponse(json.dumps({"error": error}), 429, {"Retry-After": "120"}))
+
+        result = run_main(_XHR_ARGV)
+
+        assert (result.code, len(xhr_site.xhr_urls)) == (1, 1)
+        shown = {"console": console.text, "log": diag_log(), "streams": "".join(capsys.readouterr())}
+        assert [name for name, text in shown.items() if "C5g" in text] == []
+        assert "HTTP 429" in console.text and "120 s" in console.text
+        for token in (
+            "stage=player_load",
+            "http_status=429",
+            "retry_after=120",
+            "reason=api_error",
+            "xhr_outcome=access_blocked",
+        ):
+            assert token in shown["log"]
+
+    def test_credentials_in_titles_and_player_names_stay_out_of_the_diagnostics(
+        self, marked_site, run_main, rich_output, cli_paths, diag_log
+    ):
+        marked_site.xhr(FakeResponse("", 404))
+
+        run_main(["--url", SERIES_URL])
+
+        shown = rich_output()
+        assert "C5g" not in shown + diag_log()
+        assert "Odcinek 1: Ep Authorization: <redacted>" in shown
+        assert "Player 'Cookie: <redacted>' (ep 1) nie zadziałał" in shown and "HTTP 404" in shown
+        (log_file,) = cli_paths.diagnostics_dir.glob("session_*.log")
+        (case,), skipped = parse_diagnostics_log(log_file)
+        assert skipped == 0
+        assert (case.series_title, case.episode_title, case.player_name) == (
+            "Fate <redacted>",
+            "Ep Authorization: <redacted>",
+            "Cookie: <redacted>",
+        )
+        assert (case.online_id, case.episode_path, case.http_status_before) == ("11", "/episode/1-fate/view/101", 404)
+
+    def test_a_quoted_password_in_a_player_name_is_hidden_whole(self, marked_site, run_main, rich_output):
+        marked_site.episode(_EP1, [replace(_PLAYER_A, player='password="Open SecretC5g" część 2')], token=None)
+        marked_site.xhr(FakeResponse("", 404))
+        run_main(["--url", SERIES_URL])
+        shown = rich_output()
+        assert "SecretC5g" not in shown and "Player 'password=<redacted> część 2' (ep 1)" in shown
+
+    @pytest.mark.parametrize(
+        ("flags", "result", "expected"),
+        [
+            ([], PlayResult(rc=0, elapsed=0.0), "Odtwarzam w mpv: Fate <redacted> — Odcinek 1"),
+            (["--no-detach"], PlayResult(rc=0, elapsed=9.0), "Odtwarzam w mpv: Fate <redacted> — Odcinek 1"),
+            (["--no-detach"], PlayResult(rc=0, elapsed=0.1), "czy Fate <redacted> — Odcinek 1 faktycznie"),
+            (["--no-detach"], PlayResult(rc=2, elapsed=9.0), "kodem 2: Fate <redacted> — Odcinek 1"),
+        ],
+        ids=["detached", "played", "unconfirmed", "failed"],
+    )
+    def test_playback_reports_hide_what_the_player_still_gets(
+        self, marked_site, run_main, rich_output, actions, cli_paths, flags, result, expected
+    ):
+        actions.play.return_value = result
+
+        run_main(["--url", SERIES_URL, *flags])
+
+        shown = rich_output()
+        assert "C5g" not in shown and expected in shown
+        assert actions.play.call_args.kwargs["title"] == f"{_MARKED_TITLE} — Odcinek 1"
+        confirmed = [_MARKED_TITLE] if expected.startswith("Odtwarzam") else []
+        assert [entry.series.title for entry in _watch_history(cli_paths)] == confirmed
+
+    @pytest.mark.parametrize(
+        ("flags", "expected"),
+        [([], "Obejrzałeś już wszystkie odcinki (Fate <redacted>)"), (["--download"], "są już pobrane (Fate <redacted>)")],
+        ids=["watch", "download"],
+    )
+    def test_resume_messages_hide_credentials_in_the_title(self, marked_site, run_main, rich_output, actions, flags, expected):
+        run_main(["--url", SERIES_URL, *flags])
+        rich_output()
+
+        run_main(["-c", *flags])
+
+        shown = rich_output()
+        assert "C5g" not in shown
+        assert "Pobieram listę odcinków: Fate <redacted>" in shown and expected in shown
+        if flags:
+            assert actions.download.call_args.args[2].title == _MARKED_TITLE
+
+    def test_an_incomplete_list_error_hides_credentials_in_the_title(self, marked_site, run_main, rich_output):
+        marked_site.series([_EP1], title=_MARKED_TITLE, count=9)
+        result = run_main(["--url", SERIES_URL])
+        shown = rich_output()
+        assert result.code == 1
+        assert "C5g" not in shown and "Episode list for Fate <redacted> is incomplete" in shown
 
     def test_503_exits_1_as_unavailability_not_antibot(self, xhr_site, run_main, console):
         xhr_site.xhr(FakeResponse("<html>Service Unavailable</html>", 503))

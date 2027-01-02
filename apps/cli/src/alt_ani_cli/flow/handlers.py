@@ -44,6 +44,7 @@ from alt_ani_core.models import (
     SeriesMetadata,
     SeriesRef,
 )
+from alt_ani_core.redaction import safe_label
 from alt_ani_core.rules import xhr as xhr_rules
 from alt_ani_core.rules.episode_range import parse_range
 from alt_ani_core.rules.pin import find_pinned, player_fingerprint
@@ -67,7 +68,7 @@ def _prefetch_series_metadata(engine: Engine, hits: list[SeriesHit]) -> dict[str
             continue
     with progress.spinner(_M["series"]["loading_metadata"]):
         fetched = dict(zip(refs, engine.metadata_many(list(refs.values())), strict=True))
-    failed_titles = [hit.title for hit in hits if fetched.get(hit.id) is None]
+    failed_titles = [safe_label(hit.title) for hit in hits if fetched.get(hit.id) is None]
     if failed_titles:
         progress.warn(_M["series"]["metadata_fetch_failed"].format(titles=", ".join(failed_titles)))
     return {hit.id: fetched.get(hit.id) or _EMPTY_META for hit in hits}
@@ -327,7 +328,7 @@ def handle_series_pick(state: FlowState) -> ScreenResult:
 def handle_fetch_episodes(state: FlowState) -> ScreenResult:
     if state.ref is None:
         raise AssertionError
-    progress.info(_PROG["fetching_episodes"].format(title=state.ref.title))
+    progress.info(_PROG["fetching_episodes"].format(title=safe_label(state.ref.title)))
     listing = state.engine.episodes(state.ref)
     ref, episodes = listing.ref, listing.episodes
     state.ref = ref
@@ -412,7 +413,7 @@ def handle_episode_dispatch(state: FlowState) -> ScreenResult:
         return None  # all episodes done
 
     ep = state.targets[state.ep_idx]
-    progress.info(_PROG["episode"].format(number=ep.number, title=ep.title))
+    progress.info(_PROG["episode"].format(number=ep.number, title=safe_label(ep.title)))
     diagnostics.episode_selected(ep.number, ep.title, shinden_episode.episode_path(ep.url))
 
     reload_pending, state.reload_pending = state.reload_pending, False
@@ -487,7 +488,7 @@ def handle_player_pick(state: FlowState) -> ScreenResult:
     ep_label = f"{ep.number:g}" if ep is not None else "?"
 
     if state.chosen_player is not None and state.chosen_player.online_id in state.failed_ids:
-        progress.warn(_PROG["player_failed_short"].format(player=repr(state.chosen_player.player)))
+        progress.warn(_PROG["player_failed_short"].format(player=repr(safe_label(state.chosen_player.player))))
 
     while True:
         sources = state.session.known_sources if state.session is not None else {}
@@ -661,7 +662,8 @@ def handle_run_action(state: FlowState) -> ScreenResult:
     args = state.options
     history = state.engine.history
     variant = resolved.stream.select(state.quality or "best")
-    title = playback.episode_title(state.ref.title, ep.number)
+    ref = state.ref
+    title = playback.episode_title(ref.title, ep.number)
 
     completed = False
     if args.download or state.episode_action == "download":
@@ -671,8 +673,9 @@ def handle_run_action(state: FlowState) -> ScreenResult:
         def confirm_overwrite(path: Path) -> bool:
             if state.overwrite_existing_batch:
                 return True
-            choice = menus.select_existing_download_action(str(path), has_remaining=_has_remaining_targets(state))
-            existing.update(choice=choice, path=path)
+            shown = download.shown_path(path, ref, ep)
+            choice = menus.select_existing_download_action(shown, has_remaining=_has_remaining_targets(state))
+            existing.update(choice=choice, shown=shown)
             if choice == "overwrite_remaining":
                 state.overwrite_existing_batch = True
             return choice in ("overwrite", "overwrite_remaining")
@@ -688,7 +691,7 @@ def handle_run_action(state: FlowState) -> ScreenResult:
             )
         except DownloadFailedError as exc:
             diagnostics.download_result(host, ok=False, exc=type(exc).__name__)
-            progress.error(_PROG["download_failed"].format(player=repr(chosen.player)))
+            progress.error(_PROG["download_failed"].format(player=repr(safe_label(chosen.player))))
             state.resolved = None
             state.expired_ids.add(chosen.online_id)
             return _fail_chosen_player(state, ep)
@@ -706,7 +709,7 @@ def handle_run_action(state: FlowState) -> ScreenResult:
         if downloaded:
             diagnostics.download_result(host, ok=True, exc=None)
         else:
-            progress.info(CONTENT["download"]["kept_existing"].format(path=existing["path"]))
+            progress.info(CONTENT["download"]["kept_existing"].format(path=existing["shown"]))
         history.record_download(state.ref, ep.number)
         state.downloaded_eps.add(ep.number)
     elif args.debug or state.episode_action == "debug":
@@ -723,7 +726,7 @@ def handle_run_action(state: FlowState) -> ScreenResult:
                 state.quality = args.quality  # a cached menu choice would refuse the same variant again
             state.resolved = None
             return _fail_chosen_player(state, ep)
-        playback.report_playback(result, args, title)
+        playback.report_playback(result, args, playback.episode_title(safe_label(state.ref.title), ep.number))
         completed = playback.playback_confirmed(result, args.no_detach)
 
     if completed:

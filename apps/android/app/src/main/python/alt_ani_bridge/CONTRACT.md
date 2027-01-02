@@ -31,22 +31,52 @@ Decisions and reasons: [ADR-0006](../../../../../../../docs/adr/0006-mobile-clie
 `kind` is one of `invalid_input`, `not_found`, `conflict`, `no_match`, `waiting`, `cancelled`, `closed`,
 `unavailable`, `access`, `storage`, `limit`, `internal`.
 
+`message` is a fixed English text per `code`, completed only with checked values; it is for logs, never for a decision.
+It carries no exception text, server text, path or request input.
+
+`params` holds only the keys listed for the `code`, and each value must pass its own check:
+
+- a number is finite and never a boolean; revisions, limits, counts and statuses are whole numbers;
+- ids the bridge or the database issued (`engine_id`, `session_id`, `handle`, `job_id`, `item_id`, `playback_session`)
+  are 32 lower-case hex digits; `online_id` and `series_id` are up to 19 decimal digits;
+- `host` is a bare host name (no scheme, login, port, path or query);
+- every other text is one of a closed set (`problem`, `expected`, `state`, `requested`, `reason`, `block`, …).
+
+A key whose value fails is left out, so read every param as optional. Objects with a fixed shape keep their keys and
+hold `null` instead: the params of `xhr_*`, the `online_id` and `host` of an `attempts` element and a job's
+`interaction`. An attempt's `error` is never `null`: it is the class name of an engine error, and `"ShindenError"` when
+the name is not one. An error whose `code`
+is not one of these gets the code of its class (e.g. `storage`, `parse`) with no params, or `internal` for the bridge's
+own errors. Successful data is not filtered: stream URLs, headers, titles and source names are exact.
+
 | code | kind | params |
 |---|---|---|
-| `bad_request` | invalid_input | `field`, `problem` (`missing`, `null`, `wrong_type`, `unknown_field`, `unknown_value`, `out_of_range`, `too_large`, `not_finite`, `malformed_json`, `empty`, `not_in_listing`, `unknown_format`, `other_episode`, `no_playback_selection`, `invalid_criteria`, `invalid_preferences`, `unsupported_platform_object`, `wrong_platform_object`), `expected?`, `limit?`, `minimum?` |
-| `unsupported_contract`, `unknown_method` | invalid_input | `requested`, `supported` / `method` |
-| `unknown_engine`, `unknown_session`, `unknown_source`, `unknown_platform_object`, `state.unknown_job`, `state.unknown_item`, `state.unknown_episode` | not_found | the id |
+| `bad_request` | invalid_input | `field` (a path of documented request names and list positions; empty for the request itself), `problem` (`missing`, `null`, `wrong_type`, `unknown_field`, `unknown_value`, `out_of_range`, `too_large`, `not_finite`, `malformed_json`, `not_a_string`, `not_an_object`, `empty`, `not_in_listing`, `unknown_format`, `other_episode`, `no_playback_selection`, `invalid_criteria`, `invalid_preferences`, `unsupported_platform_object`, `wrong_platform_object`), `expected?`, `limit?`, `minimum?`, `numbers?` (the episode numbers of `not_in_listing`). For `unknown_field`, `field` is the object that holds the unknown key (`""`, `changes`, `plan.episodes.3`); the key itself is not returned |
+| `unsupported_contract` | invalid_input | `requested?` (only a version number such as `3.0`), `supported` |
+| `unknown_method` | invalid_input | none; the caller knows the name it sent |
+| `unknown_engine`, `unknown_session`, `unknown_source`, `unknown_platform_object`, `state.unknown_job`, `state.unknown_item`, `state.unknown_episode` | not_found | the id, when it has the format of that id (`series_id`, `number` for an episode) |
 | `state.conflict` | conflict | `expected`, `found` (+ `job_id` or `series_id`/`number`) |
-| `state.invalid_transition`, `state.finalizing`, `state.locator_reserved`, `state.locator_in_use`, `operation_id_in_use`, `executor.busy`, `executor.closing`, `runtime.config_conflict {field}`, `runtime.closing`, `platform.in_use`, `playback.not_open` | conflict | |
+| `state.invalid_transition`, `state.finalizing`, `state.locator_reserved`, `state.locator_in_use`, `operation_id_in_use`, `executor.busy`, `executor.closing`, `runtime.config_conflict {field}`, `runtime.closing`, `platform.in_use {handle, uses}`, `playback.not_open {playback_session}` | conflict | the ids, `state`, `requested`, `holder`, `status` of the record where known; `runtime.closing` has none |
 | `criteria.no_match` | no_match | `reason`: `audio`, `subs`, `quality` |
 | `network.cellular_consent_required`, `interaction.required {scope, host, online_id}` | waiting | |
 | `cancelled` | cancelled | |
 | `session_closed {session_id, closed_by}`, `engine_closed`, `stale_session` | closed | |
-| `network.offline`, `transport_unavailable`, `timeout`, `network_error`, `http_status {status}`, `sources_exhausted {attempts}`, `xhr_*` | unavailable | `retryable` set where a retry may help |
+| `network.offline`, `transport_unavailable`, `timeout`, `network_error`, `http_status {status}`, `sources_exhausted {attempts[{online_id, host, error}]}`, `xhr_*` | unavailable | `retryable` set where a retry may help |
 | `access_blocked {block}` | access | |
-| `storage.*`, `storage.not_configured`, `history.unavailable` | storage | |
+| `storage.*`, `storage.not_configured`, `history.unavailable` | storage | `errno?`, `backend?`, `reason?` (`api_level`, `api_level_unknown`) |
 | `episode.reload_limit`, `episode.fresh_resolve_limit` | limit | |
-| `internal` (message: exception type only), `history.newer_schema`, `history.backup_failed` | internal | |
+| `internal` (message: exception type only), `history.newer_schema`, `history.backup_failed` | internal | `found`, `supported` / `version` |
+
+`xhr_*` (`xhr_access_blocked`, `xhr_service_unavailable`, `xhr_api_protocol_error`, `xhr_players_changed`,
+`xhr_next_player`) has the params `stage` (`player_load`, `player_show`, `token_refresh`), `http_status`, `retry_after`
+(whole seconds, up to a year), `reason` (our own code) and `api_code`. `api_code` is the server's code only when it is
+exactly `turnstile`, `auth_required`, `invalid_token`, `konto_robot`, `vpnp_limit` or `ochrona_godz`; any other code is
+`null`, because the server could put anything there. The error `code` and `retryable` do not depend on the unknown one.
+
+The same checks apply to errors inside successful replies: `probe_hosts.stopped` is an error object like the above, and
+a job's `last_error` takes its codes from the executor (`transfer.*`, `source.*`, `resume.*`, `recovery.*`, `store.*`,
+`executor.*`, `job.interrupted`, `network.lost`) besides this table. A stored code this version does not know is shown
+as `unknown` with no params; a batch result's `code` likewise. The stored row does not change.
 
 ## DTOs
 
@@ -187,7 +217,8 @@ revision, status}`, `library.removed {item_id, last_revision}`, `preferences.cha
 `executor.state {state}`, `executor.attempt_stuck {job_id}`, `executor.store_unavailable {operation}`,
 `session.closed {session_id, reason}`, `network.changed {kind}`, `playback.consent_required {playback_session}`,
 `engine.phase {phase, state}`, `engine.clearance {state}`, `engine.host {host, change}`,
-`engine.source_failed {player, episode}`; push only: `events.resync_required {reason}` (`seq` null).
+`engine.source_failed {player, episode}` (`player` is for display: credentials and URLs in it are replaced by
+`<redacted>`, so match sources by id, not by this name); push only: `events.resync_required {reason}` (`seq` null).
 
 Resynchronising: `events_head`, then the snapshots (`queue_snapshot`, `library_list`, `preferences_get`,
 `executor_status`), then `events_next` from the head; ignore a signal whose revision is not newer than the one held;

@@ -3,6 +3,8 @@ import errno
 import io
 import logging
 import traceback
+from dataclasses import replace
+from http import HTTPStatus
 from unittest.mock import MagicMock, call
 
 import pytest
@@ -1389,6 +1391,84 @@ class TestXhrPolicy:
         assert kwargs["xhr_backend"] == "new_xhr"
         assert kwargs["token_refreshed"] is False
         assert kwargs["xhr_fallback"] is None
+
+    @pytest.mark.parametrize(("status", "emitted"), [(429, 0), (404, 1)])
+    def test_unknown_code_of_a_hand_built_error_is_not_recorded(self, session, embed_seam, diag, sink, status, emitted):
+        error = ShindenXhrError(
+            "API error code=TextC5g",
+            stage="player_load",
+            category="http_error",
+            reason="api_error",
+            http_status=status,
+            api_code="CodeC5g",
+            retry_after=120,
+        )
+        embed_seam.side_effect = error
+
+        with pytest.raises((ShindenXhrError, SourcesExhaustedError)):
+            session.resolve(_PLAYER)
+
+        assert "TextC5g" in str(error)
+
+        kwargs = diag.resolve_result.call_args.kwargs
+        assert "C5g" not in repr(diag.resolve_result.call_args) + repr(sink.events)
+        assert (kwargs["api_code"], kwargs["http_status"], kwargs["retry_after"]) == (None, status, 120)
+        failed = sink.of(SourceAttemptFailed)
+        assert len(failed) == emitted
+        for event in failed:
+            assert "player_load" in event.redacted_text and "HTTP 404" in event.redacted_text and "120 s" in event.redacted_text
+
+    def test_a_missing_iframe_still_suggests_a_longer_delay(self, opened, transport, sink):
+        _engine, session = opened()
+        transport.route(is_show, "")
+        with pytest.raises(SourcesExhaustedError):
+            session.resolve(session.sources[0])
+        (failed,) = sink.of(SourceAttemptFailed)
+        assert "reason=no_iframe" in failed.redacted_text and "ALT_ANI_CLI_ANTIBOT_DELAY=7" in failed.redacted_text
+
+    @pytest.mark.parametrize("status", [404, HTTPStatus.NOT_FOUND])
+    def test_walk_reaches_the_second_source_after_a_missing_player(
+        self, opened, transport, extract_seam, sink, tmp_path, status
+    ):
+        engine, session = opened()
+        first, second = session.sources[:2]
+        transport.route(
+            lambda request: is_show(request) and online_id_of(request.url) == first.online_id, FakeResponse(status_code=status)
+        )
+        log = diagnostics.configure(tmp_path / "diag")
+
+        resolved = session.resolve(first, candidates=[first, second], policy=WALK)
+
+        assert resolved.source == second
+        assert len(sink.of(SourceAttemptFailed)) == 1
+        assert [(i, call) for i, call in xhr_calls(transport) if call == "player_show"] == [
+            (first.online_id, "player_show"),
+            (second.online_id, "player_show"),
+        ]
+        written = log.read_text(encoding="utf-8")
+        assert "http_status=404" in written and "xhr_outcome=next_player" in written
+        assert list(engine.health._hosts) == [embed_host(second.online_id)]
+
+    @pytest.mark.parametrize(
+        ("name", "shown"),
+        [
+            ("Cookie: sid=CookieC5g", "Cookie: <redacted>"),
+            ('auth="Bearer abc123"', "auth=<redacted>"),
+            ("Ep Basic dXNlcjpwYXNz.", "Ep Basic <redacted>."),
+        ],
+    )
+    def test_credentials_in_a_source_name_stay_out_of_its_failure_event(
+        self, opened, embed_seam, extract_seam, sink, name, shown
+    ):
+        _engine, session = opened()
+        chosen = replace(_PLAYER, player=name)
+        embed_seam.side_effect = _xhr(http_status=404)
+
+        with pytest.raises(SourcesExhaustedError) as exc_info:
+            session.resolve(chosen)
+
+        assert [event.player for event in sink.of(SourceAttemptFailed)] == [shown]
+        assert exc_info.value.attempts[0].source.player == name
 
     def test_xhr_failure_never_feeds_host_health(self, session, engine, embed_seam, extract_seam, diag):
         _prime_cache(session, embed_seam, _PLAYER, _EMBED)

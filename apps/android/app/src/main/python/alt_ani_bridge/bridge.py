@@ -168,7 +168,7 @@ class Bridge:
             existing = self._runtimes.get(db_path)
             if existing is not None:
                 if existing.closing:
-                    raise BridgeError("runtime.closing", "the runtime of this database is closing", db_path=str(db_path))
+                    raise BridgeError("runtime.closing", "the runtime of this database is closing")
                 config = existing.config
                 storage = r.obj("storage", ("kind", "root", "handle"), None)
                 if storage is not None:
@@ -238,9 +238,7 @@ class Bridge:
                     runtime.engine_ids.add(engine_id)
             if not current:
                 engine.close()
-                raise BridgeError(
-                    "runtime.closing", "the runtime of this database is closing", db_path=str(runtime.config.db_path)
-                )
+                raise BridgeError("runtime.closing", "the runtime of this database is closing")
             return _ok({"engine_id": engine_id, "contract": contract.CONTRACT})
         except (Exception, EngineInterrupt) as exc:
             return _fail(exc)
@@ -418,7 +416,7 @@ class Bridge:
         try:
             spec = self._methods.get(method_name)
             if spec is None:
-                raise BridgeError("unknown_method", "no such method", method=method_name)
+                raise BridgeError("unknown_method", "no such method")
             r = Reader(parse(payload_json))
             r.only(spec.fields | contract.RESERVED_FIELDS)
             _check_contract(r)

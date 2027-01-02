@@ -1,5 +1,6 @@
 import gc
 import os
+import re
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
@@ -17,9 +18,15 @@ from alt_ani_core.events import (
 )
 from alt_ani_core.messages import text
 from alt_ani_core.models import EpisodeRow, SeriesRef, StreamProtocol, StreamVariant
+from alt_ani_core.redaction import REDACTED, safe_label
 
 _LEGACY_PART_SUFFIX = ".legacy-ffmpeg"
 _STAGING_INFIX = ".redownload"
+# closed set: any other ending may come from the title
+_KNOWN_ENDING_RE = re.compile(
+    rf"(?:{re.escape(_STAGING_INFIX)})?(?:\.temp)?\.(?:mp4|mkv|webm|m4v|mov|avi|flv|ts|m2ts|3gp|ogv|wmv|mpg|mpeg|m4a|mp3|aac|ogg|opus)"
+    rf"(?:\.ytdl|\.part(?:-Frag[0-9]{{1,6}}(?:\.part)?)?)?(?:{re.escape(_LEGACY_PART_SUFFIX)}(?:\.[0-9]{{1,4}})?)?"
+)
 
 
 class _SilentLogger:
@@ -104,6 +111,25 @@ def base_options(
     }
 
 
+def _file_title(title: str) -> str:
+    return "".join(c for c in title if c.isalnum() or c in " _-").strip()
+
+
+def _file_stem(title: str, ep: EpisodeRow) -> str:
+    return f"{title} - ep{ep.number:g}"
+
+
+def shown_path(path: Path, series: SeriesRef, ep: EpisodeRow) -> str:
+    """Display only. Decided on the original title: the file name lacks the ``=`` or ``:`` that marks a credential."""
+    if safe_label(series.title) == series.title:
+        return str(path)
+    stem = _file_stem(_file_title(series.title), ep)
+    ending = path.name.removeprefix(stem)
+    if not path.name.startswith(stem) or _KNOWN_ENDING_RE.fullmatch(ending) is None:
+        return str(path.parent / REDACTED)
+    return str(path.parent / f"{_file_stem(REDACTED, ep)}{ending}")
+
+
 def _output_template(stream: StreamVariant, base: Path) -> str:
     # Generic extraction names extensionless direct URLs "unknown_video"; segmented streams keep yt-dlp's ext (remux).
     ext = stream.container if stream.protocol is StreamProtocol.PROGRESSIVE and stream.container else "%(ext)s"
@@ -142,32 +168,35 @@ def _discard_staging(final_path: Path) -> list[Path]:
     return _staging_artifacts(final_path)
 
 
-def _target_error(code: str, path: Path) -> DownloadTargetError:
-    return DownloadTargetError(text(code, path=path)).coded(code, path=str(path))
+def _target_error(code: str, path: str) -> DownloadTargetError:
+    return DownloadTargetError(text(code, path=path)).coded(code, path=path)
 
 
 def _failed() -> DownloadFailedError:
     return DownloadFailedError(text("download.failed")).coded("download.failed")
 
 
-def _redirect_to_staging(ydl, info: dict, final_path: Path) -> Path:
+def _redirect_to_staging(ydl, info: dict, final_path: Path, shown: Callable[[Path], str]) -> Path:
     """Point yt-dlp at a sibling staging file so the existing final stays intact until the new copy is complete."""
     # A staging partial may come from another source or a crashed run; resuming or promoting it could splice stale data.
     if leftovers := _discard_staging(final_path):
-        raise _target_error("download.staging_locked", leftovers[0])
+        raise _target_error("download.staging_locked", shown(leftovers[0]))
     staging = _staging_path(final_path)
     ydl.params["outtmpl"]["default"] = str(staging).replace("%", "%%")
     if Path(ydl.prepare_filename(info)) != staging:
-        raise _target_error("download.staging_mismatch", final_path)
+        raise _target_error("download.staging_mismatch", shown(final_path))
     return staging
 
 
-def _promote_staging(staging: Path, final_path: Path) -> None:
+def _promote_staging(staging: Path, final_path: Path, shown: Callable[[Path], str]) -> None:
     try:
         os.replace(staging, final_path)
+        return
     except OSError:
-        _discard_staging(final_path)
-        raise _target_error("download.replace_failed", final_path) from None
+        pass
+    # raised outside except: __context__ would hold the real paths
+    _discard_staging(final_path)
+    raise _target_error("download.replace_failed", shown(final_path))
 
 
 def run(
@@ -185,16 +214,20 @@ def run(
     from yt_dlp.utils import DownloadError
 
     dest_dir.mkdir(parents=True, exist_ok=True)
-    safe_title = "".join(c for c in series.title if c.isalnum() or c in " _-").strip()
     ep_label = f"{ep.number:g}"
+
+    def shown(path: Path) -> str:
+        return shown_path(path, series, ep)
 
     def _stop_when_cancelled(_status: dict) -> None:
         cancel.raise_if_cancelled()
 
     opts = base_options(stream, _SilentLogger(), [_stop_when_cancelled])
-    opts["outtmpl"] = _output_template(stream, dest_dir / f"{safe_title} - ep{ep_label}")
+    opts["outtmpl"] = _output_template(stream, dest_dir / _file_stem(_file_title(series.title), ep))
 
-    events.emit(DownloadStarted(title=safe_title, episode_label=ep_label, directory=str(dest_dir)))
+    label = safe_label(series.title)
+    shown_title = _file_title(series.title) if label == series.title else label
+    events.emit(DownloadStarted(title=shown_title, episode_label=ep_label, directory=str(dest_dir)))
     failure: tuple[str, int | None] | None = None
     interrupted = False
     staging: Path | None = None
@@ -207,10 +240,10 @@ def run(
             if confirm_overwrite is not None and final_path.exists():
                 if not confirm_overwrite(final_path):
                     return False
-                staging = _redirect_to_staging(ydl, info, final_path)
+                staging = _redirect_to_staging(ydl, info, final_path, shown)
             target = staging or final_path
             if str(info.get("protocol", "")).startswith("m3u8") and (backup := _quarantine_legacy_hls_part(target)):
-                events.emit(LegacyPartMoved(path=str(backup)))
+                events.emit(LegacyPartMoved(path=shown(backup)))
             cancel.raise_if_cancelled()
             ydl.process_ie_result(info, download=True)
             cancel.raise_if_cancelled()
@@ -241,8 +274,8 @@ def run(
         if not staging.is_file():
             _discard_staging(final_path)
             raise _failed()
-        _promote_staging(staging, final_path)
+        _promote_staging(staging, final_path, shown)
 
     if final_path.exists():
-        events.emit(DownloadSaved(path=str(final_path)))
+        events.emit(DownloadSaved(path=shown(final_path)))
     return True

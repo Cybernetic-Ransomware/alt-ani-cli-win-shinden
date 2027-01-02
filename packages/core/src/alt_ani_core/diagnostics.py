@@ -2,9 +2,10 @@
 
 Never sent over the network — written to a plain-text file under
 the directory given to ``configure``. Every public function here accepts only
-already-redacted primitives (hosts, exception class names, ids, titles,
+already-redacted primitives (hosts, exception class names, ids,
 numbers) — never a raw URL, header dict, or exception message. The parameters are
 plain ``str``, so this is the callers' contract; ``_emit`` does not redact.
+Titles and player names are page text, so they pass through ``safe_label`` here.
 """
 
 import logging
@@ -12,7 +13,7 @@ import shlex
 from datetime import datetime
 from pathlib import Path
 
-from alt_ani_core.redaction import UNKNOWN_HOST
+from alt_ani_core.redaction import UNKNOWN_HOST, safe_label
 from alt_ani_core.url_syntax import url_hostname
 
 _MAX_SESSIONS = 20
@@ -83,12 +84,12 @@ def screen_transition(from_screen: str, to_screen: str, elapsed: float) -> None:
 
 
 def series_selected(series_id: str, title: str) -> None:
-    _emit("series_selected", id=series_id, title=title)
+    _emit("series_selected", id=series_id, title=safe_label(title))
 
 
 def episode_selected(number: float, title: str, path: str | None = None) -> None:
     """``path`` is the validated episode page path (no host, no query) so replay can reopen this exact episode."""
-    _emit("episode_selected", number=number, title=title, path=path)
+    _emit("episode_selected", number=number, title=safe_label(title), path=path)
 
 
 def shinden_xhr_context(action: str, backend: str, reason: str | None, online_id: str | None = None) -> None:
@@ -128,7 +129,7 @@ def shinden_search_incomplete(pages_fetched: int, hits: int, total: int | None, 
 
 
 def player_selected(online_id: str, player: str, host: str | None) -> None:
-    _emit("player_selected", online_id=online_id, player=player, host=host)
+    _emit("player_selected", online_id=online_id, player=safe_label(player), host=host)
 
 
 def resolve_result(
@@ -217,7 +218,7 @@ def health_defer(
         action=action,
         host=host,
         online_id=online_id,
-        player=player,
+        player=None if player is None else safe_label(player),
         state=state,
         category=category,
         http_status=http_status,

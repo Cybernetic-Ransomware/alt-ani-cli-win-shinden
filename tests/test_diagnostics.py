@@ -1,5 +1,6 @@
 """Tests for the local session diagnostics log — redaction and file lifecycle."""
 
+import itertools
 import logging
 import os
 import shlex
@@ -8,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from alt_ani_core import diagnostics
-from alt_ani_core.redaction import display_host
+from alt_ani_core.redaction import display_host, safe_label
 
 
 @pytest.fixture(autouse=True)
@@ -432,3 +433,141 @@ class TestNoOpWithoutConfigure:
         captured = capsys.readouterr()
         assert captured.out == ""
         assert captured.err == ""
+
+
+@pytest.mark.unit
+class TestLabels:
+    """Titles and player names come from pages; only recognisable credentials are replaced."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Łowcy & Smoki",
+            "Kto wie?",
+            "Re:Zero − Starting Life in Another World",
+            "Cookie: The Movie",
+            "Basic Instinct",
+            "Bearer of the Extraordinarily Long Curse",
+            "Fate/stay night [UBW] #1",
+            "A & B = C?",
+            "Token: początek",
+            ".hack//SIGN",
+            "100% Pascal-sensei; część 2",
+            "Basic Training: Level 2",
+            "Basic Chemistry101",
+            "Bearer Extraordinarily-Long-Unbreakable-Curse",
+            "//SIGN",
+            "Fate//Zero #2?",
+            "Dr.Stone?Nowy",
+            "No.Six/Nine?!",
+            "Vol.2/3?Finał",
+            "Authorization",
+            "Basic Instinct...",
+            "Bearer of Basic Things.",
+            'Smoki "Łowcy i Spółka" część 2',
+        ],
+    )
+    def test_ordinary_names_stay_exact(self, text):
+        assert safe_label(text) == text
+
+    @pytest.mark.parametrize(
+        ("text", "shown"),
+        [
+            ("Fate https://cdn.example/v.mp4?sig=C5g część 2", "Fate <redacted> część 2"),
+            ("Fate https://u:C5g@cdn.example/v", "Fate <redacted>"),
+            ("https%3A%2F%2Fcdn.example%2F%3Fsig%3DC5g", "<redacted>"),
+            ("Fate cdn.example/v.mp4?exp=1&sig=C5g", "Fate <redacted>"),
+            ("Ep Authorization: Bearer C5g", "Ep Authorization: <redacted>"),
+            ("X-Api-Key: C5g", "X-Api-Key: <redacted>"),
+            ("Cookie: a=1; sid=C5g; b=2", "Cookie: <redacted>"),
+            ("Cookie: u=https://h.example/; sid=C5g; x C5g", "Cookie: <redacted>"),
+            ("Set-Cookie:\n cf_clearance=C5g; Path=/", "Set-Cookie: <redacted>"),
+            ("Ep Bearer C5gAbCdEf0123456789", "Ep Bearer <redacted>"),
+            ("Ep eyJhbGciOi.eyJzdWIiC5g.c2ln", "Ep <redacted>"),
+            ("Ep token=C5g część 2", "Ep token=<redacted> część 2"),
+            ("cf_clearance = C5g", "cf_clearance = <redacted>"),
+            ("authorization=Bearer AuthC5g", "authorization=<redacted>"),
+            ("Ep AUTHORIZATION = bearer AuthC5g", "Ep AUTHORIZATION = <redacted>"),
+            ("Authorization=Basic dXNlcjpwYXNz", "Authorization=<redacted>"),
+            ('authorization=Digest username="u", response="C5g"', "authorization=<redacted>"),
+            ("Authorization: Bearer AuthC5g", "Authorization: <redacted>"),
+            ("token=Bearer AuthC5g część 2", "token=<redacted> część 2"),
+            ("Ep Basic dXNlcjpwYXNz część 2", "Ep Basic <redacted> część 2"),
+            ("Basic YTpi", "Basic <redacted>"),
+            ("Bearer ABCDEFGHIJKLMNOPQRST", "Bearer <redacted>"),
+            ("Ep bearer AuthC5g część 2", "Ep bearer <redacted> część 2"),
+            ('Ep (Bearer "AuthC5g")', 'Ep (Bearer "<redacted>")'),
+            ("Basic Bearer AuthC5g", "Basic Bearer <redacted>"),
+            ("Ep //cdn.example/PathC5g?BareC5g#FragC5g część 2", "Ep <redacted> część 2"),
+            ("//cdn.example/PathC5g#FragC5g", "<redacted>"),
+            ("//u:C5g@cdn.example:8443/v", "<redacted>"),
+            ("Ep cdn.example/video?BareC5g część 2", "Ep <redacted> część 2"),
+            ("cdn.example/video#FragC5g", "<redacted>"),
+            ("cdn.example?BareC5g", "<redacted>"),
+            ("192.0.2.1:8080/v?BareC5g", "<redacted>"),
+            ("Ep Basic dXNlcjpwYXNz.", "Ep Basic <redacted>."),
+            ("Ep Basic dXNlcjpwYXNz, część 2", "Ep Basic <redacted>, część 2"),
+            ("Ep Basic dXNlcjpwYXNz...", "Ep Basic <redacted>..."),
+            ("Ep Basic dXNlcjpwYXNz…", "Ep Basic <redacted>…"),
+            ("Ep Basic dXNlcjpwYQ==.", "Ep Basic <redacted>."),
+            ("Bearer basic-C5gAbCdEf0123456789", "Bearer <redacted>"),
+            ("Bearer bearer-C5gAbCdEf0123456789", "Bearer <redacted>"),
+            ("Bearer demo-C5gAbCdEf0123456789", "Bearer <redacted>"),
+            ("Basic Bearer: AuthC5g", "Basic Bearer: <redacted>"),
+            ("Ep Bearer abc.C5gAbCdEf.0123 część 2", "Ep Bearer <redacted> część 2"),
+            ('auth="Bearer abc123"', "auth=<redacted>"),
+            ('password="Open SecretC5g" część 2', "password=<redacted> część 2"),
+            ("Ep password = 'Open SecretC5g' część 2", "Ep password = <redacted> część 2"),
+            ('password="it\'s SecretC5g" część 2', "password=<redacted> część 2"),
+            (r'password="a \"b\" SecretC5g" część 2', "password=<redacted> część 2"),
+            ('password="Open SecretC5g', "password=<redacted>"),
+            ('password="Open https://h.example/x" część 2', "password=<redacted> część 2"),
+            ('token="Basic A=Bearer AuthC5g"', "token=<redacted>"),
+            ('token=Bearer "abc 123" część 2', "token=<redacted> część 2"),
+            ("token=Basic Bearer abc123 część 2", "token=<redacted> część 2"),
+            ('Cookie: sid="a b"; x=abc123', "Cookie: <redacted>"),
+            ('Show (password="Open SecretC5g") część 2', "Show (password=<redacted>) część 2"),
+            ('password="Open SecretC5g"—finał', "password=<redacted>—finał"),
+            ('password="Open "SecretC5g część 2', "password=<redacted> część 2"),
+            ("password=\"Open \"'SecretC5g x' część 2", "password=<redacted> część 2"),
+            ("token=Bearer AuthC5g,abc123 część 2", "token=<redacted> część 2"),
+        ],
+    )
+    def test_credentials_are_replaced(self, text, shown):
+        once = safe_label(text)
+        assert once == shown
+        assert safe_label(once) == once
+
+    def test_a_second_pass_changes_nothing(self):
+        parts = (
+            "Bearer",
+            "basic",
+            "AuthC5g",
+            "authorization",
+            "=",
+            ":",
+            "token=",
+            "Cookie:",
+            "sid=a",
+            "//cdn.example/a?b",
+            "x-api-key",
+            "'",
+            "dXNlcjpwYXNz.",
+            "basic-",
+            '"',
+        )
+        for combo in itertools.product(parts, repeat=3):
+            for joiner in ("", " "):
+                once = safe_label(joiner.join(combo))
+                assert safe_label(once) == once, combo
+
+    def test_every_label_field_of_the_log(self, tmp_path):
+        log_path = diagnostics.configure(tmp_path)
+        diagnostics.series_selected("7", "token=SeriesC5g")
+        diagnostics.episode_selected(1, "token=EpisodeC5g", "/episode/1-fate/view/11")
+        diagnostics.player_selected("42", "token=PlayerC5g", None)
+        diagnostics.health_defer("retry", "host.example", "42", "token=DeferC5g", "degraded", None, None)
+        diagnostics.health_defer("retry", "host.example", "42", None, "degraded", None, None)
+        lines = log_path.read_text(encoding="utf-8").splitlines()
+        assert [line for line in lines if "C5g" in line] == []
+        assert sum("<redacted>" in line for line in lines) == 4
