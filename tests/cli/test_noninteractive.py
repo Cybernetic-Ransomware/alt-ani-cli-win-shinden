@@ -3,6 +3,8 @@
 import html
 import io
 import json
+import sys
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -30,6 +32,13 @@ from alt_ani_core.testing import FakeResponse, InMemoryHistory, make_stream
 from alt_ani_core.transport.api import NetworkError, TransportTimeout
 
 from .support import REF, SERIES_URL, TEST_TOKEN, episode, episodes_html, extracted_urls, options, player
+
+# tests/ has no top-level __init__.py, so pytest puts tests/ (not the repo root) on sys.path
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from tools.replay_failed_resolvers import parse_diagnostics_log  # noqa: E402
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "shinden"
 _EP1, _EP2 = episode(1), episode(2)
@@ -940,6 +949,45 @@ class TestNoninteractiveXhrStop:
         for secret in (TEST_TOKEN, quote(TEST_TOKEN, safe=""), "auth="):
             assert secret not in diag_log()
             assert secret not in console.text
+
+    def test_unknown_server_code_is_reported_nowhere(self, xhr_site, run_main, console, capsys, diag_log):
+        error = {"code": "OpaqueC5g_X9.a-7", "message": "HiddenMessageC5g", "retry_after": 300}
+        xhr_site.xhr(FakeResponse(json.dumps({"error": error}), 429, {"Retry-After": "120"}))
+
+        result = run_main(_XHR_ARGV)
+
+        assert (result.code, len(xhr_site.xhr_urls)) == (1, 1)
+        shown = {"console": console.text, "log": diag_log(), "streams": "".join(capsys.readouterr())}
+        assert [name for name, text in shown.items() if "C5g" in text] == []
+        assert "HTTP 429" in console.text and "120 s" in console.text
+        for token in (
+            "stage=player_load",
+            "http_status=429",
+            "retry_after=120",
+            "reason=api_error",
+            "xhr_outcome=access_blocked",
+        ):
+            assert token in shown["log"]
+
+    def test_credentials_in_titles_and_player_names_stay_out_of_the_session_log(self, xhr_site, run_main, cli_paths, diag_log):
+        xhr_site.series(
+            [replace(_EP1, title="Ep Authorization: Bearer AuthC5g")], title="Fate https://cdn.example/v.mp4?sig=UrlC5g"
+        )
+        xhr_site.episode(_EP1, [replace(_PLAYER_A, player="Cookie: sid=CookieC5g")], token=None)
+        xhr_site.xhr(FakeResponse("", 404))
+
+        run_main(["--url", SERIES_URL])
+
+        assert "C5g" not in diag_log()
+        (log_file,) = cli_paths.diagnostics_dir.glob("session_*.log")
+        (case,), skipped = parse_diagnostics_log(log_file)
+        assert skipped == 0
+        assert (case.series_title, case.episode_title, case.player_name) == (
+            "Fate <redacted>",
+            "Ep Authorization: <redacted>",
+            "Cookie: <redacted>",
+        )
+        assert (case.online_id, case.episode_path, case.http_status_before) == ("11", "/episode/1-fate/view/101", 404)
 
     def test_503_exits_1_as_unavailability_not_antibot(self, xhr_site, run_main, console):
         xhr_site.xhr(FakeResponse("<html>Service Unavailable</html>", 503))

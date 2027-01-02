@@ -3,6 +3,7 @@
 from pathlib import PurePosixPath
 from typing import Any
 
+from alt_ani_bridge import error_params
 from alt_ani_core.models import PlayerEntry
 from alt_ani_core.rules.criteria import match_source, source_identity
 from alt_ani_core.rules.job_state import available_actions
@@ -18,8 +19,6 @@ from alt_ani_core.state import (
     WatchState,
 )
 from alt_ani_core.storage.api import PlaybackTarget
-
-_INTERACTION_PARAMS = ("scope", "host", "online_id")
 
 
 def criteria(value: DownloadCriteria) -> dict[str, Any]:
@@ -48,9 +47,10 @@ def variant_id(value: VariantIdentity | None) -> dict[str, Any] | None:
 
 def job(value: DownloadJob, title: tuple[str, str] | None = None) -> dict[str, Any]:
     error = value.last_error
+    # stored rows may be older or edited, so the error goes through the same checks as a raised one
     params = dict(error.params) if error else {}
     waiting_interaction = value.wait_reason is not None and value.wait_reason.value == "interaction"
-    interaction = {k: params.get(k) for k in _INTERACTION_PARAMS} if waiting_interaction and error else None
+    interaction = error_params.interaction(params) if waiting_interaction and error else None
     return {
         "job_id": value.id,
         "revision": value.revision,
@@ -72,7 +72,7 @@ def job(value: DownloadJob, title: tuple[str, str] | None = None) -> dict[str, A
         "bytes_done": value.bytes_done,
         "bytes_total": value.bytes_total,
         "has_partial": value.partial is not None,
-        "last_error": {"code": error.code, "params": params} if error else None,
+        "last_error": error_params.job_error(error.code, params) if error else None,
         "interaction": interaction,
         "offline_item_id": value.offline_item_id,
         "created_at": value.created_at,

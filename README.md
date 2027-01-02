@@ -307,6 +307,8 @@ It encodes the literal string `_guest_:0,5,21000000,255,4174293644` in Base64. A
 
 **Episode page token** — the default player API uses the short-lived token each episode page carries. It is kept in memory for that episode only and is never written to history, caches or the diagnostics log.
 
+**Diagnostics log** — a player API error shows the server's code only when it is one of the six known block codes; any other code is left out. Series titles, episode titles and player names are written as they are, unless they contain a URL (also without a scheme but with a query), an `Authorization`, `Cookie`, `Set-Cookie` or API key header, a `Bearer`/`Basic` credential, a JWT or a pair such as `token=…`; that part becomes `<redacted>`. This recognises shapes, not secrets: an opaque token standing alone in a title looks like any other word and stays. Read a log before sharing it.
+
 ## Developer tools
 
 Scripts in `tools/` are used during development to inspect the shinden.pl API. They are not required for normal use.

@@ -22,18 +22,22 @@ from alt_ani_core.messages import MESSAGES as EXCEPTIONS
 from alt_ani_core.models import EmbedURL
 from alt_ani_core.rules.embed_url import embed_host
 from alt_ani_core.rules.failure import CATEGORY_NO_STREAM_URL, CATEGORY_PARSER_DRIFT, classify_exception
-from alt_ani_core.rules.xhr import STAGE_LOAD, STAGE_REFRESH, STAGE_SHOW, xhr_detail
+from alt_ani_core.rules.xhr import (
+    CATEGORY_CONTEXT_INVALID,
+    CATEGORY_PLAYERS_CHANGED,
+    STAGE_LOAD,
+    STAGE_REFRESH,
+    STAGE_SHOW,
+    known_api_code,
+    xhr_detail,
+)
 from alt_ani_core.shinden import xhr as shinden_xhr
 from alt_ani_core.shinden.xhr import BACKEND_API4, BACKEND_NEW, EpisodeXhr
 from alt_ani_core.transport.api import HttpSession, TransportError
 
 _API = EXCEPTIONS["api"]
 
-CATEGORY_PLAYERS_CHANGED = "player_list_changed"
-CATEGORY_CONTEXT_INVALID = "xhr_context_invalid"
-
 _WAIT_TEXT_RE = re.compile(r"\d{1,6}")
-_API_CODE_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
 
 def _xhr_error(online_id: str, *, stage: str, category: str, reason: str, **fields) -> ShindenXhrError:
@@ -51,11 +55,6 @@ def _error_payload(text: str) -> dict | None:
         return None
     error = data.get("error") if isinstance(data, dict) else None
     return error if isinstance(error, dict) else None
-
-
-def _api_code(payload: dict | None) -> str | None:
-    code = payload.get("code") if payload else None
-    return code if isinstance(code, str) and _API_CODE_RE.fullmatch(code) else None
 
 
 def _seconds(value: object) -> int | None:
@@ -108,7 +107,7 @@ def _get(client: HttpSession, url: str, online_id: str, stage: str, backend: str
         category="http_error",
         reason="api_error" if payload is not None else "http_status",
         http_status=resp.status_code,
-        api_code=_api_code(payload),
+        api_code=known_api_code(payload.get("code")) if payload else None,
         retry_after=_retry_after(resp, payload),
         backend=backend,
     )

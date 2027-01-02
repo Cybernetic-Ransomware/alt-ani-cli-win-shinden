@@ -3,6 +3,7 @@ import errno
 import io
 import logging
 import traceback
+from dataclasses import replace
 from unittest.mock import MagicMock, call
 
 import pytest
@@ -1389,6 +1390,29 @@ class TestXhrPolicy:
         assert kwargs["xhr_backend"] == "new_xhr"
         assert kwargs["token_refreshed"] is False
         assert kwargs["xhr_fallback"] is None
+
+    @pytest.mark.parametrize(("status", "emitted"), [(429, 0), (404, 1)])
+    def test_unknown_code_of_a_hand_built_error_is_not_recorded(self, session, embed_seam, diag, sink, status, emitted):
+        embed_seam.side_effect = _xhr(http_status=status, api_code="OpaqueC5g", retry_after=120, reason="api_error")
+
+        with pytest.raises((ShindenXhrError, SourcesExhaustedError)):
+            session.resolve(_PLAYER)
+
+        kwargs = diag.resolve_result.call_args.kwargs
+        assert "C5g" not in repr(diag.resolve_result.call_args) + repr(sink.events)
+        assert (kwargs["api_code"], kwargs["http_status"], kwargs["retry_after"]) == (None, status, 120)
+        assert len(sink.of(SourceAttemptFailed)) == emitted
+
+    def test_credentials_in_a_source_name_stay_out_of_its_failure_event(self, opened, embed_seam, extract_seam, sink):
+        _engine, session = opened()
+        chosen = replace(_PLAYER, player="Cookie: sid=CookieC5g")
+        embed_seam.side_effect = _xhr(http_status=404)
+
+        with pytest.raises(SourcesExhaustedError) as exc_info:
+            session.resolve(chosen)
+
+        assert [event.player for event in sink.of(SourceAttemptFailed)] == ["Cookie: <redacted>"]
+        assert exc_info.value.attempts[0].source.player == "Cookie: sid=CookieC5g"
 
     def test_xhr_failure_never_feeds_host_health(self, session, engine, embed_seam, extract_seam, diag):
         _prime_cache(session, embed_seam, _PLAYER, _EMBED)

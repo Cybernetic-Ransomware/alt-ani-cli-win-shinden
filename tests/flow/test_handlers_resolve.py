@@ -396,6 +396,21 @@ class TestResolveStreamAccessBlocked:
         assert "SERVER TEXT" not in text and "auth=" not in text
         browser_open.assert_not_called()
 
+    @pytest.mark.parametrize("stage", ["load", "show"])
+    def test_unknown_server_code_is_not_shown(self, open_state, shinden, stage):
+        state = open_state(chosen_player=PLAYER)
+        body = '{"error": {"code": "OpaqueC5g_X9.a-7", "message": "HiddenMessageC5g"}}'
+        shinden.player(PLAYER, **{stage: http(429, body, headers={"Retry-After": "120"})})
+        with patch("alt_ani_cli.ui.progress.error") as mock_error:
+            assert HANDLERS[Screen.RESOLVE_STREAM](state) is Screen.ACCESS_BLOCKED
+        text = mock_error.call_args.args[0]
+        assert "C5g" not in text
+        assert "(odcinek 1, HTTP 429)" in text and "120 s" in text
+
+    def test_hand_built_error_is_shown_without_its_code(self):
+        text = access_blocked_text(1, xhr_error(http_status=403, api_code="OpaqueC5g"))
+        assert "C5g" not in text and "HTTP 403" in text
+
     def test_refused_player_show_sends_no_further_xhr(self, open_state, shinden):
         state = open_state(chosen_player=PLAYER)
         shinden.player(PLAYER, show=http(403, _TURNSTILE))

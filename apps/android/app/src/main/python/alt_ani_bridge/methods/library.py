@@ -5,6 +5,7 @@ from typing import Any
 
 from alt_ani_bridge import dto_state
 from alt_ani_bridge.context import Call
+from alt_ani_bridge.error_params import result_code
 from alt_ani_bridge.methods import method
 from alt_ani_bridge.platform import EXPORT_TARGET
 from alt_ani_core.services.offline.library import ItemResult, ResultKind
@@ -20,7 +21,7 @@ def batch(results: list[ItemResult]) -> dict[str, Any]:
             {
                 "item_id": r.item_id,
                 "result": r.kind.value,
-                "code": r.code,
+                "code": result_code(r.code),
                 **({"file_name": r.file_name} if r.file_name else {}),
             }
             for r in done

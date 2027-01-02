@@ -1,6 +1,7 @@
 """resolve_embed: player_load wait contract, XHR error classification and the fallback policy."""
 
 import json
+import re
 import traceback
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
@@ -16,8 +17,10 @@ from alt_ani_core.errors import OperationCancelled, ShindenXhrError
 from alt_ani_core.events import SourceAttemptFailed
 from alt_ani_core.models import EpisodeRow
 from alt_ani_core.providers.shinden import ShindenEmbeds
-from alt_ani_core.rules.xhr import XhrOutcome, stop_message, xhr_outcome
+from alt_ani_core.rules.xhr import ACCESS_BLOCK_CODES, XhrOutcome, stop_message, xhr_detail, xhr_outcome, xhr_report
 from alt_ani_core.services.episode_session import EpisodeSession
+from alt_ani_core.shinden import api
+from alt_ani_core.shinden import xhr as shinden_xhr
 from alt_ani_core.shinden.api import resolve_embed
 from alt_ani_core.shinden.xhr import BACKEND_API4, BACKEND_NEW, EpisodeXhr, EpisodeXhrContext
 from alt_ani_core.testing import RecordingCancel
@@ -69,6 +72,15 @@ def _resolve(client, **kw):
     except ShindenXhrError as exc:
         exc.cancel = cancel
         raise
+
+
+def _all_reasons() -> set[str]:
+    """Every literal reason api.py and the page reader can raise, read from their source."""
+    api_source = Path(api.__file__).read_text(encoding="utf-8")
+    page_source = Path(shinden_xhr.__file__).read_text(encoding="utf-8")
+    found = set(re.findall(r'reason="([a-z_]+)"|no_stream\("([a-z_]+)"|"(wait_[a-z_]+)"', api_source))
+    fallback = re.findall(r'"((?:auth|endpoint)_[a-z]+)"', page_source)
+    return {name for groups in found for name in groups if name} | {f"refresh_{reason}" for reason in fallback}
 
 
 def _xhr_error(**fields) -> ShindenXhrError:
@@ -529,6 +541,81 @@ def _expired() -> MagicMock:
 
 
 _CHALLENGE_PAGE = "<html><head><title>Just a moment...</title></head></html>"
+
+
+@pytest.mark.unit
+class TestUnknownApiCode:
+    """The server chooses ``error.code``, so a code outside ACCESS_BLOCK_CODES may be anything, a token included."""
+
+    _CODE = "OpaqueC5g_X9.a-7"
+
+    def _raise(self, stage, status, code, xhr=None, headers=None):
+        failing = _resp(status, _error_json(code, retry_after=300, message="HiddenMessageC5g"), headers)
+        client = _client(*((failing,) if stage == "player_load" else (_resp(text="5"), failing)))
+        with pytest.raises(ShindenXhrError) as exc_info:
+            _run(client, xhr or _new_xhr())
+        return exc_info.value, client
+
+    @pytest.mark.parametrize("stage", ["player_load", "player_show"])
+    @pytest.mark.parametrize(
+        ("status", "outcome"),
+        [
+            (200, XhrOutcome.API_PROTOCOL_ERROR),
+            (400, XhrOutcome.API_PROTOCOL_ERROR),
+            (401, XhrOutcome.ACCESS_BLOCKED),
+            (403, XhrOutcome.ACCESS_BLOCKED),
+            (429, XhrOutcome.ACCESS_BLOCKED),
+            (404, XhrOutcome.NEXT_PLAYER),
+            (410, XhrOutcome.NEXT_PLAYER),
+            (503, XhrOutcome.SERVICE_UNAVAILABLE),
+        ],
+    )
+    def test_never_leaves_the_parser_and_keeps_the_outcome(self, stage, status, outcome):
+        err, client = self._raise(stage, status, self._CODE, headers={"Retry-After": "120"})
+        carried = {
+            name: value
+            for name, value in {"str": str(err), "repr": repr(err), "stop": stop_message(err), **vars(err)}.items()
+            if "C5g" in str(value)
+        }
+        assert carried == {}
+        assert "C5g" not in "".join(traceback.format_exception(err))
+        assert (err.stage, err.http_status, err.api_code, err.retry_after, err.reason, err.backend) == (
+            stage,
+            status,
+            None,
+            120,
+            "api_error",
+            BACKEND_NEW,
+        )
+        assert xhr_outcome(err) is outcome
+        assert client.get.call_count == (1 if stage == "player_load" else 2)
+
+    @pytest.mark.parametrize("stage", ["player_load", "player_show"])
+    @pytest.mark.parametrize("code", ["INVALID_TOKEN", " invalid_token", "invalid_token ", "invalid_token2", "xinvalid_token"])
+    def test_a_near_match_earns_no_refresh(self, stage, code):
+        xhr = _new_xhr()
+        err, client = self._raise(stage, 200, code, xhr)
+        assert (err.api_code, xhr.refresh_used) == (None, False)
+        assert xhr_outcome(err) is XhrOutcome.API_PROTOCOL_ERROR
+        assert EPISODE_URL not in _urls(client)
+
+    @pytest.mark.parametrize("code", sorted(ACCESS_BLOCK_CODES - {"invalid_token"}))
+    def test_known_codes_stay_visible(self, code):
+        err, _client_ = self._raise("player_load", 200, code)
+        assert err.api_code == code
+        assert all(code in text for text in (str(err), stop_message(err)))
+        assert xhr_outcome(err) is XhrOutcome.ACCESS_BLOCKED
+
+    @pytest.mark.parametrize("code", ["OpaqueC5g", ["OpaqueC5g"], {"OpaqueC5g": 1}, 5])
+    def test_an_error_built_past_the_parser_is_reported_without_it(self, code):
+        err = _xhr_error(http_status=403, api_code=code, retry_after=7)
+        assert xhr_detail(err) == "HTTP 403"
+        assert "C5g" not in stop_message(err) and "7 s" in stop_message(err)
+
+    def test_every_reason_of_ours_is_reported(self):
+        reasons = _all_reasons()
+        assert {"transport", "wait_above_limit", "no_iframe", "refresh_auth_missing", "refresh_page_invalid"} <= reasons
+        assert sorted(r for r in reasons if xhr_report(_xhr_error(reason=r)).reason != r) == []
 
 
 @pytest.mark.unit

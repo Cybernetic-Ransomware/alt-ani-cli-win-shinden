@@ -45,7 +45,7 @@ def parse(payload_json: str) -> dict[str, Any]:
 
 
 class Reader:
-    """One JSON object; ``only`` rejects fields no reader of this object knows."""
+    """One JSON object; ``only`` names the object and not the unknown field, whose name is client input."""
 
     def __init__(self, data: dict[str, Any], path: str = "") -> None:
         self.data = data
@@ -58,9 +58,8 @@ class Reader:
         return name in self.data
 
     def only(self, allowed: Iterable[str]) -> None:
-        unknown = sorted(set(self.data) - set(allowed))
-        if unknown:
-            raise InputError(self.field(unknown[0]), "unknown_field")
+        if set(self.data) - set(allowed):
+            raise InputError(self.path, "unknown_field")
 
     def _get(self, name: str, default: Any, nullable: bool) -> Any:
         if name not in self.data:

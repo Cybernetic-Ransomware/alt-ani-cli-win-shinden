@@ -50,11 +50,11 @@ class TestStrictInput:
 
     def test_unknown_field(self, v2):
         error = v2.error("preferences_get", bogus=1)
-        assert error["params"] == {"field": "bogus", "problem": "unknown_field"}
+        assert error["params"] == {"field": "", "problem": "unknown_field"}
 
     def test_unknown_nested_field(self, v2):
         error = v2.error("preferences_update", changes={"audio": "jp", "colour": "red"}, expected_revision=0)
-        assert error["params"]["field"] == "changes.colour"
+        assert error["params"]["field"] == "changes"
 
     def test_bool_is_not_an_integer_and_integer_needs_no_fraction(self, v2):
         assert v2.error("preferences_update", changes={}, expected_revision=True)["params"]["problem"] == "wrong_type"
@@ -209,21 +209,21 @@ _XHR_MATRIX = [
         {"stage": _LOAD, "http_status": 500, "api_code": "brak_playera", **_API_ERROR},
         "xhr_service_unavailable",
         True,
-        f"shinden player API is unavailable on player_load (HTTP 500, code=brak_playera). {_RETRY_LATER}",
+        f"shinden player API is unavailable on player_load (HTTP 500). {_RETRY_LATER}",
         id="500_unknown_code",
     ),
     pytest.param(
         {"stage": _LOAD, "http_status": 400, "api_code": "brak_playera", **_API_ERROR},
         "xhr_api_protocol_error",
         False,
-        f"shinden player API returned an unexpected response on player_load (HTTP 400, code=brak_playera). {_STOPPED}",
+        f"shinden player API returned an unexpected response on player_load (HTTP 400). {_STOPPED}",
         id="400_unknown_code",
     ),
     pytest.param(
         {"stage": _LOAD, "http_status": 404, "api_code": "brak_playera", **_API_ERROR},
         "xhr_next_player",
         False,
-        f"This player did not work on player_load (HTTP 404, code=brak_playera) {_NEXT}",
+        f"This player did not work on player_load (HTTP 404) {_NEXT}",
         id="404_unknown_code",
     ),
     pytest.param(
@@ -326,7 +326,7 @@ class TestXhrErrorDescription:
             "message": message,
             "params": {
                 "stage": fields["stage"],
-                "api_code": fields.get("api_code"),
+                "api_code": api_code if (api_code := fields.get("api_code")) != "brak_playera" else None,
                 "http_status": fields.get("http_status"),
                 "retry_after": fields.get("retry_after"),
                 "reason": fields["reason"],

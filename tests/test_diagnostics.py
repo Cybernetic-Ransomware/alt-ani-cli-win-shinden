@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from alt_ani_core import diagnostics
-from alt_ani_core.redaction import display_host
+from alt_ani_core.redaction import display_host, safe_label
 
 
 @pytest.fixture(autouse=True)
@@ -432,3 +432,60 @@ class TestNoOpWithoutConfigure:
         captured = capsys.readouterr()
         assert captured.out == ""
         assert captured.err == ""
+
+
+@pytest.mark.unit
+class TestLabels:
+    """Titles and player names come from pages; only recognisable credentials are replaced."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Łowcy & Smoki",
+            "Kto wie?",
+            "Re:Zero − Starting Life in Another World",
+            "Cookie: The Movie",
+            "Basic Instinct",
+            "Bearer of the Extraordinarily Long Curse",
+            "Fate/stay night [UBW] #1",
+            "A & B = C?",
+            "Token: początek",
+            ".hack//SIGN",
+            "100% Pascal-sensei; część 2",
+        ],
+    )
+    def test_ordinary_names_stay_exact(self, text):
+        assert safe_label(text) == text
+
+    @pytest.mark.parametrize(
+        ("text", "shown"),
+        [
+            ("Fate https://cdn.example/v.mp4?sig=C5g część 2", "Fate <redacted> część 2"),
+            ("Fate https://u:C5g@cdn.example/v", "Fate <redacted>"),
+            ("https%3A%2F%2Fcdn.example%2F%3Fsig%3DC5g", "<redacted>"),
+            ("Fate cdn.example/v.mp4?exp=1&sig=C5g", "Fate <redacted>"),
+            ("Ep Authorization: Bearer C5g", "Ep Authorization: <redacted>"),
+            ("X-Api-Key: C5g", "X-Api-Key: <redacted>"),
+            ("Cookie: a=1; sid=C5g; b=2", "Cookie: <redacted>"),
+            ("Cookie: u=https://h.example/; sid=C5g; x C5g", "Cookie: <redacted>"),
+            ("Set-Cookie:\n cf_clearance=C5g; Path=/", "Set-Cookie: <redacted>"),
+            ("Ep Bearer C5gAbCdEf0123456789", "Ep Bearer <redacted>"),
+            ("Ep eyJhbGciOi.eyJzdWIiC5g.c2ln", "Ep <redacted>"),
+            ("Ep token=C5g część 2", "Ep token=<redacted> część 2"),
+            ("cf_clearance = C5g", "cf_clearance = <redacted>"),
+        ],
+    )
+    def test_credentials_are_replaced(self, text, shown):
+        assert safe_label(text) == shown
+        assert safe_label(shown) == shown
+
+    def test_every_label_field_of_the_log(self, tmp_path):
+        log_path = diagnostics.configure(tmp_path)
+        diagnostics.series_selected("7", "token=SeriesC5g")
+        diagnostics.episode_selected(1, "token=EpisodeC5g", "/episode/1-fate/view/11")
+        diagnostics.player_selected("42", "token=PlayerC5g", None)
+        diagnostics.health_defer("retry", "host.example", "42", "token=DeferC5g", "degraded", None, None)
+        diagnostics.health_defer("retry", "host.example", "42", None, "degraded", None, None)
+        lines = log_path.read_text(encoding="utf-8").splitlines()
+        assert [line for line in lines if "C5g" in line] == []
+        assert sum("<redacted>" in line for line in lines) == 4

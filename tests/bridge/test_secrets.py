@@ -56,9 +56,10 @@ def test_secrets_stay_in_player_responses(tmp_path, diag_dir):
             session_id=prepared["session_id"],
             online_id=prepared["source"]["online_id"],
         )
-    # the player responses carry what the player needs
-    assert "STREAMSIG" in json.dumps(prepared) and HEADER_SECRET in json.dumps(refreshed)
-    assert "SECRETEMBEDTOKEN" in opened["url"]
+    for reply in (prepared, refreshed):
+        assert reply["variant"]["url"] == "https://cdn.example/1080.m3u8?sig=STREAMSIG"
+        assert reply["variant"]["headers"] == {"Authorization": HEADER_SECRET}
+    assert opened["url"] == "https://host.example/e/abc?token=SECRETEMBEDTOKEN"
     with patch.object(episode_session.extract, "resolve", side_effect=NoStreamError("https://cdn/?sig=STREAMSIG")):
         error = client.error("stream_refresh", session_id=prepared["session_id"], playback_session=session)
     (job,) = client.enqueue((1,), episodes=[episode], selection={"mode": "episodes", "numbers": [1]})

@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from alt_ani_core import diagnostics
 from alt_ani_core.errors import AntiBotError, NoStreamError, ShindenXhrError
 from alt_ani_core.models import ExtractionFailure
 from alt_ani_core.shinden.xhr import BACKEND_API4, EpisodeXhr
@@ -126,6 +127,37 @@ class TestParseDiagnosticsLog:
         assert case.category_before == "http_error"
         assert case.http_status_before == 403
         assert case.used_fallback_before is False
+
+    def test_a_real_session_file_gives_one_exact_case(self, tmp_path):
+        log = diagnostics.configure(tmp_path)
+        diagnostics.series_selected("1", "Łowcy & Smoki https://cdn.example/v.mp4?sig=UrlC5g")
+        diagnostics.episode_selected(1.0, "Kto wie? Authorization: Bearer AuthC5g", _EP_PATH)
+        diagnostics.player_selected("42", "Cookie: sid=CookieC5g", None)
+        diagnostics.resolve_result(
+            "host.example",
+            False,
+            "NoStreamError",
+            0.5,
+            layer="jwplayer",
+            category="http_error",
+            http_status=403,
+            used_fallback=True,
+            fallback_layer="ytdlp",
+            fallback_category="timeout",
+        )
+
+        (case,), skipped = parse_diagnostics_log(log)
+
+        assert skipped == 0
+        assert "C5g" not in log.read_text(encoding="utf-8") + repr(case)
+        assert (case.series_title, case.episode_title) == ("Łowcy & Smoki <redacted>", "Kto wie? Authorization: <redacted>")
+        assert (case.episode_path, case.online_id) == ("/episode/1-fate/view/11", "42")
+        assert (case.layer_before, case.category_before, case.http_status_before) == ("jwplayer", "http_error", 403)
+        assert (case.used_fallback_before, case.fallback_layer_before, case.fallback_category_before) == (
+            True,
+            "ytdlp",
+            "timeout",
+        )
 
     def test_ignores_successful_resolve_result(self, tmp_path):
         lines = [

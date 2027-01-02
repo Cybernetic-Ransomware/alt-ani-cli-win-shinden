@@ -1,5 +1,6 @@
 """One opened episode: its player list, embed source, embed cache and limits; operations on it are serialized."""
 
+import dataclasses
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -41,7 +42,7 @@ from alt_ani_core.models import (
     SourceSelection,
     Stream,
 )
-from alt_ani_core.redaction import display_host, redact_text
+from alt_ani_core.redaction import display_host, redact_text, safe_label
 from alt_ani_core.rules import ranking
 from alt_ani_core.rules import xhr as xhr_rules
 from alt_ani_core.rules.filtering import filter_players
@@ -54,7 +55,7 @@ if TYPE_CHECKING:
 PHASE_ANTIBOT = "antibot_delay"
 MAX_FRESH_RESOLVES = 2
 
-_XHR_FAILURE_FIELDS = ("stage", "api_code", "retry_after", "reason")
+_XHR_FAILURE_FIELDS = tuple(field.name for field in dataclasses.fields(xhr_rules.XhrReport))
 
 
 @dataclass
@@ -409,7 +410,9 @@ class EpisodeSession:
         # a shared-API stop is not this source's failure; the caller reports it from the raised error
         if not self._source.stops_operation(exc):
             self._engine.events.emit(
-                SourceAttemptFailed(player=candidate.player, episode=self.episode.number, redacted_text=redact_text(exc))
+                SourceAttemptFailed(
+                    player=safe_label(candidate.player), episode=self.episode.number, redacted_text=redact_text(exc)
+                )
             )
 
 
@@ -421,8 +424,6 @@ def _failure_fields(exc: ShindenError) -> dict:
     fields: dict = dict.fromkeys(
         (
             "layer",
-            "category",
-            "http_status",
             "used_fallback",
             "fallback_layer",
             "fallback_category",
@@ -442,8 +443,7 @@ def _failure_fields(exc: ShindenError) -> dict:
             fallback_http_status=failure.fallback_http_status,
         )
     if isinstance(exc, ShindenXhrError):
-        fields.update(layer=exc.layer, category=exc.category, http_status=exc.http_status)
-        fields.update({name: getattr(exc, name) for name in _XHR_FAILURE_FIELDS})
+        fields.update(layer=exc.layer, **dataclasses.asdict(xhr_rules.xhr_report(exc)))
         fields["xhr_outcome"] = xhr_rules.xhr_outcome(exc).value
     elif isinstance(exc, AntiBotError):
         fields.update(layer="shinden_api", category="anti_bot")

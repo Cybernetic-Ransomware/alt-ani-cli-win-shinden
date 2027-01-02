@@ -25,6 +25,20 @@ _QUERY_RE = re.compile(r"(?<=\S)(?<!\\\\)(?P<sep>[?#])(?P<query>[^\s\"`#]*)")
 _PARAM_RE = re.compile(r"(?P<lead>^|&)(?P<name>[^=&]+)=(?P<value>[^&]*)")
 _USERINFO_RE = re.compile(r"(?<=://)[^/\s@?#]+@")
 
+_URL_WORD_RE = re.compile(r"://|%3a%2f%2f|[?&][\w.~%\[\]-]+=|\beyJ[\w-]+\.[\w-]+\.", re.IGNORECASE)
+_AUTH_HEADER_RE = re.compile(
+    r"(?<![\w-])(?P<name>(?:proxy-)?authorization|(?:x-)?api-key|x-auth-token)\s*:\s*\S.*", re.IGNORECASE | re.DOTALL
+)
+# a cookie needs a name=value pair, so a title like "Cookie: The Movie" stays
+_COOKIE_RE = re.compile(r"(?<![\w-])(?P<name>(?:set-)?cookie)\s*:\s*[^\s=;,]+=\S.*", re.IGNORECASE | re.DOTALL)
+# a digit and 16 characters tell a credential from "Bearer of the …"
+_SCHEME_RE = re.compile(r"\b(?P<name>bearer|basic)\s+(?=\S*\d)[\w.~+/=-]{16,}", re.IGNORECASE)
+_SECRET_PAIR_RE = re.compile(
+    r"(?<![\w-])(?P<name>(?:access|refresh|auth|session)[_-]?token|token|authorization|auth|signature|sig|password|passwd"
+    r"|secret|(?:x-)?api[_-]?key|session(?:[_-]?id)?|sid|cf_clearance)(?P<eq>\s*=\s*)\S+",
+    re.IGNORECASE,
+)
+
 
 def _redact_query(match: re.Match[str]) -> str:
     body = _PARAM_RE.sub(lambda m: f"{m['lead']}{m['name']}={REDACTED}", match["query"])
@@ -39,6 +53,16 @@ def redact_text(text: object) -> str:
         return REDACTED
     s = _USERINFO_RE.sub(f"{REDACTED}@", s)
     return _QUERY_RE.sub(_redact_query, s)
+
+
+def safe_label(text: str) -> str:
+    """Replaces URLs and recognisable credentials only; a bare opaque token looks like any other word and stays."""
+    # headers first: replacing a URL inside one would hide the rest of its value from these patterns
+    for pattern in (_AUTH_HEADER_RE, _COOKIE_RE):
+        text = pattern.sub(lambda m: f"{m['name']}: {REDACTED}", text)
+    text = re.sub(r"\S+", lambda m: REDACTED if _URL_WORD_RE.search(m[0]) else m[0], text)
+    text = _SCHEME_RE.sub(lambda m: f"{m['name']} {REDACTED}", text)
+    return _SECRET_PAIR_RE.sub(lambda m: f"{m['name']}{m['eq']}{REDACTED}", text)
 
 
 def display_host(url: str) -> str:
