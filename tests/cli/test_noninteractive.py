@@ -3,6 +3,7 @@
 import html
 import io
 import json
+import logging
 import sys
 from dataclasses import replace
 from datetime import datetime
@@ -1526,6 +1527,46 @@ class TestMainRealDownload:
         out, err = capfd.readouterr()
         assert leaked_markers(out, err, console.text, diag_log()) == []
         assert out == "[error] HTTP 403\n"
+
+
+class _FullDisk(io.StringIO):
+    attempts = 0
+
+    def write(self, _text: str) -> int:
+        self.attempts += 1
+        raise OSError(28, "No space left on device")
+
+
+@pytest.mark.unit
+class TestFailedDiagnosticsWrite:
+    @pytest.mark.parametrize("raising", [True, False])
+    def test_the_run_goes_on_and_stderr_repeats_only_safe_records(
+        self, raising, marked_site, run_main, rich_output, actions, cli_paths, monkeypatch, capsys, leaked_markers
+    ):
+        full, configure = _FullDisk(), diagnostics.configure
+
+        def configure_on_a_full_disk(directory):
+            path = configure(directory)
+            (handler,) = [h for h in diagnostics._logger.handlers if isinstance(h, logging.FileHandler)]
+            handler.setStream(full).close()
+            return path
+
+        monkeypatch.setattr(diagnostics, "configure", configure_on_a_full_disk)
+        monkeypatch.setattr(logging, "raiseExceptions", raising)
+
+        result = run_main(["--url", SERIES_URL])
+
+        out, err = capsys.readouterr()
+        assert result.code is None
+        actions.play.assert_called_once()
+        assert [entry.series.title for entry in _watch_history(cli_paths)] == [_MARKED_TITLE]
+        (log_file,) = cli_paths.diagnostics_dir.glob("session_*.log")
+        assert log_file.read_bytes() == b""
+        assert full.attempts >= 5
+        # logging prints the record it could not write
+        assert err.count("--- Logging error ---") == (full.attempts if raising else 0)
+        assert ("title='Fate <redacted>'" in err) is raising
+        assert leaked_markers(out, err, extra=("UrlC5g", "AuthC5g", "CookieC5g")) == []
 
 
 @pytest.mark.unit

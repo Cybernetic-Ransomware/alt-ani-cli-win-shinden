@@ -317,6 +317,15 @@ This recognises shapes, not secrets. An opaque token alone in a title, a short o
 
 A downloaded file is still named after the exact title, without most punctuation. When the title holds a part hidden by the rules above, messages about the file show `<redacted>` in place of the whole title (`…/<redacted> - ep1.mp4`), or `<redacted>` alone when the name on disk is not the expected one; the file on disk is not renamed. Read a log before sharing it, and remember that a folder listing shows the real names.
 
+**What to attach to a bug report** — the command without private arguments, the version, the error message and the few log lines around the failure are usually enough. Before posting:
+
+- Session logs are written without stream URLs, headers or tokens, apart from what the limits above let through in a name.
+  They do show what you watched and when, and may contain local paths with your user name.
+- A Python traceback in the terminal can show local paths and real file names, including a credential left in a file name.
+- Logs written before titles and player names were cleaned may hold credentials in those names. `just replay-failures` prints the names as stored, so check its output too. Old files are never rewritten; delete them if in doubt.
+- Do not attach `mpv-debug.log`, player output from `--no-detach`, `cf_clearance.json`, the history database or full playback URLs. Your own mpv or yt-dlp configuration may write further logs.
+- Output of the scripts in `tools/` is meant for development; read it as carefully as a log.
+
 ## Developer tools
 
 Scripts in `tools/` are used during development to inspect the shinden.pl API. They are not required for normal use.

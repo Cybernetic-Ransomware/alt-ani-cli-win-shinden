@@ -167,9 +167,10 @@ _LEAK_RE = re.compile("|".join(map(re.escape, _LEAK_MARKERS)), re.IGNORECASE)
 
 @pytest.fixture
 def leaked_markers() -> Callable[..., list[str]]:
-    """Finds _LEAK_MARKERS and yt-dlp exceptions, also in a suppressed ``__context__``."""
+    """Finds _LEAK_MARKERS, ``extra`` ones and yt-dlp exceptions, also in a suppressed ``__context__``."""
 
-    def _find(*shown: object) -> list[str]:
+    def _find(*shown: object, extra: tuple[str, ...] = ()) -> list[str]:
+        own = re.compile("|".join(map(re.escape, extra)), re.IGNORECASE) if extra else None
         pending, seen, texts, foreign = list(shown), [], [], set()
         while pending:
             current = pending.pop()
@@ -184,7 +185,9 @@ def leaked_markers() -> Callable[..., list[str]]:
             texts += [str(current), repr(current), repr(current.args), repr(vars(current))]
             texts += traceback.format_exception(current)
             pending += [exc for exc in (current.__cause__, current.__context__) if exc is not None]
-        return sorted({match.lower() for match in _LEAK_RE.findall("\n".join(texts))} | foreign)
+        text = "\n".join(texts)
+        matches = _LEAK_RE.findall(text) + (own.findall(text) if own is not None else [])
+        return sorted({match.lower() for match in matches} | foreign)
 
     return _find
 

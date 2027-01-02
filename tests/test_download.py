@@ -10,8 +10,10 @@ from offline.servers import (
     MARKED_PATH,
     MARKED_TAIL,
     REDIRECT_PATH,
+    SECRET,
     Resource,
     ServerState,
+    hls,
     marked_variant,
     random_body,
     serve,
@@ -619,6 +621,29 @@ class TestRealYtdlpLeaksNothing:
         assert (tmp_path / _FINAL_NAME).read_bytes() == state.resources[MARKED_PATH].body
         assert len(sink.of(DownloadSaved)) == 1
         assert leaked_markers(*sink.events) == []
+
+    def test_hls_fragment_retry(self, tmp_path, capfd):
+        state = ServerState()
+        whole = hls(state)
+        tries: list[str] = []
+
+        def fail_first_try(method, path):
+            first = method == "GET" and path == "/seg0.ts" and not tries
+            if first:
+                tries.append(path)
+            state.forbidden_query = f"seg0.ts?tok={SECRET}" if first else None
+
+        state.on_request = fail_first_try
+        sink = RecordingSink()
+        with serve(state) as url:
+            variant = _hls(f"{url}/v.m3u8?tok={SECRET}", headers={"Cookie": f"sid={SECRET}"})
+            download.run(variant, _EP, _SERIES, tmp_path, events=sink)
+        segments = [target for method, target, _ in state.requests if method == "GET" and ".ts" in target]
+        assert segments[:2] == [f"/seg0.ts?tok={SECRET}"] * 2 and len(segments) == 7
+        assert all(headers["Cookie"] == f"sid={SECRET}" for *_, headers in state.requests)
+        assert [path.read_bytes() for path in tmp_path.iterdir()] == [whole]
+        assert [type(event) for event in sink.events] == [DownloadStarted, DownloadSaved]
+        assert SECRET not in repr(sink.events) + "".join(capfd.readouterr())
 
     @pytest.mark.parametrize(
         ("failures", "gets", "reason"),
