@@ -1,6 +1,7 @@
 """Desktop playback reporting: what counts as started, failed or confirmed is a property of mpv/VLC, not of the engine."""
 
 import re
+from collections.abc import Iterable
 
 from alt_ani_cli.args import CliOptions
 from alt_ani_cli.content import CONTENT
@@ -8,13 +9,17 @@ from alt_ani_cli.player import mpv, vlc, writes_mpv_log
 from alt_ani_cli.player.runner import PlayResult
 from alt_ani_cli.ui import progress
 from alt_ani_core import diagnostics
-from alt_ani_core.models import EmbedURL, Stream, StreamVariant
+from alt_ani_core.models import EmbedURL, Stream, StreamProtocol, StreamVariant
 from alt_ani_core.redaction import display_host
 
 _PROG = CONTENT["progress"]
 
-# a damaged name may have swallowed a value, e.g. "Cookie: sid=1"
-_DAMAGED_NAME_RE = re.compile(r"[\s:=]")
+# narrower than HTTP allows: a damaged name may hold a value or a URL, e.g. "Cookie: sid=1"
+_HEADER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
+# the container comes from the site's metadata and may be any text
+_EXT_RE = re.compile(r"[A-Za-z0-9]{1,5}")
+_MANIFEST_EXT = {StreamProtocol.HLS: "m3u8", StreamProtocol.DASH: "mpd"}
+_UNKNOWN_EXT = "unknown"
 
 # rc == 0 this fast rarely means real playback — mpv.net forwards the URL to an
 # already-running window over IPC and exits instantly regardless of what happened next.
@@ -36,7 +41,7 @@ def warn_unsupported_headers(variant: StreamVariant, kind: str) -> None:
     """Names only: header values can carry tokens."""
     if kind != "vlc":
         return
-    dropped = vlc.unsupported_headers(variant.headers)
+    dropped = _safe_header_names(vlc.unsupported_headers(variant.headers))
     if dropped:
         progress.warn(_PROG["vlc_headers_dropped"].format(names=", ".join(dropped)))
 
@@ -66,8 +71,13 @@ def report_playback(result: PlayResult, options: CliOptions, title: str) -> None
     )
 
 
-def _header_names(variant: StreamVariant) -> list[str]:
-    return [name for name in variant.headers if name and name.isprintable() and not _DAMAGED_NAME_RE.search(name)]
+def _safe_header_names(names: Iterable[str]) -> list[str]:
+    return [name for name in names if _HEADER_NAME_RE.fullmatch(name)]
+
+
+def _ext(variant: StreamVariant) -> str:
+    ext = variant.container or _MANIFEST_EXT.get(variant.protocol, "")
+    return ext if _EXT_RE.fullmatch(ext) else _UNKNOWN_EXT
 
 
 def print_debug(stream: Stream, chosen: StreamVariant, embed: EmbedURL) -> None:
@@ -84,9 +94,9 @@ def print_debug(stream: Stream, chosen: StreamVariant, embed: EmbedURL) -> None:
     if chosen.label:
         con.print(field("Quality:", chosen.label))
     con.print(field("Protocol:", chosen.protocol.value))
-    con.print(field("Ext:", chosen.container or "m3u8"))
+    con.print(field("Ext:", _ext(chosen)))
 
-    names = _header_names(chosen)
+    names = _safe_header_names(chosen.headers)
     if names:
         t = Table("Header", title="HTTP headers (names only)")
         for name in names:
@@ -97,5 +107,5 @@ def print_debug(stream: Stream, chosen: StreamVariant, embed: EmbedURL) -> None:
     if labelled:
         t = Table("", "Quality", "Host", title="Available qualities (* = selected)")
         for variant in sorted(labelled, key=lambda v: v.label):
-            t.add_row("*" if variant == chosen else "", Text(variant.label), Text(display_host(variant.url)))
+            t.add_row("*" if variant is chosen else "", Text(variant.label), Text(display_host(variant.url)))
         con.print(t)

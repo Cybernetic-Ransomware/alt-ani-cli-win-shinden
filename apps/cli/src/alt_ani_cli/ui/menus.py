@@ -489,8 +489,8 @@ def select_episodes(
 
 
 _MAX_SOURCE_TEXT = 30
-# anything that may be (part of) a URL; spaced-out punctuation as in "AniDB / MAL" stays plain text
-_URL_LIKE_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\\=]|[/?#&:]\S|\S@\S|%[0-9A-Fa-f]{2}")
+# anything that may be (part of) a URL; prose punctuation as in "AniDB / MAL" or "Kto wie?" stays plain text
+_URL_LIKE_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\\=]|^[/?#&:]|[/#&:](?:\S|$)|\S[/#&@]|\?.|%[0-9A-Fa-f]{2}")
 
 
 def _source_text(source: str) -> str:

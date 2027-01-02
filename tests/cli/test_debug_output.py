@@ -93,6 +93,22 @@ class TestPrintDebugHidesUrls:
         out = _render(Stream(variants=(first, second)), second)
         assert _rows(out) == [["", "720p", "cdn.example"], ["*", "720p", "cdn.example"]]
 
+    def test_only_the_chosen_one_of_two_equal_variants_is_marked(self):
+        class NamesOnly(dict):
+            def __eq__(self, other):
+                raise AssertionError("header values were compared")
+
+            __hash__ = None
+
+        first, second = (
+            StreamVariant(
+                url="https://cdn.example/v", protocol=StreamProtocol.HLS, headers=NamesOnly({"Origin": "v"}), label="720p"
+            )
+            for _ in range(2)
+        )
+        rows = _rows(_render(Stream(variants=(first, second)), second))
+        assert rows == [["Origin"], ["", "720p", "cdn.example"], ["*", "720p", "cdn.example"]]
+
     @pytest.mark.parametrize(
         "url",
         [
@@ -134,6 +150,23 @@ _HEADER_NAMES = (
 )
 
 
+_MALFORMED_HEADER_NAMES = (
+    "X-\x1b[2JPathC5b",
+    "X\r\nPathC5b",
+    "Cookie: PathC5b",
+    "sid=PathC5b",
+    "//cdn.example/PathC5b?BareC5b#FragC5b",
+    "cdn.example/PathC5b",
+    "/PathC5b",
+    "?BareC5b",
+    "#FragC5b",
+    "a&BareC5b",
+    "UserC5b@cdn.example",
+    "%2FPathC5b",
+    "",
+)
+
+
 @pytest.mark.unit
 class TestPrintDebugHeaders:
     def test_names_are_listed_without_any_value(self):
@@ -160,7 +193,7 @@ class TestPrintDebugHeaders:
         variant = StreamVariant(url="https://cdn.example/v", protocol=StreamProtocol.HLS, headers={"X-Foreign": Unreadable()})
         assert _rows(_render(Stream(variants=(variant,)))) == [["X-Foreign"]]
 
-    @pytest.mark.parametrize("name", ["X-\x1b[2JPathC5b", "X\r\nPathC5b", "Cookie: PathC5b", "sid=PathC5b", ""])
+    @pytest.mark.parametrize("name", _MALFORMED_HEADER_NAMES)
     def test_malformed_names_are_left_out_without_an_empty_table(self, name):
         assert "HTTP headers" not in _render(make_stream(headers={name: "v"}))
         assert _rows(_render(make_stream(headers={name: "v", "Origin": "v"}))) == [["Origin"]]
@@ -177,6 +210,35 @@ class TestPrintDebugContent:
         out = _render(make_stream("https://cdn.example/master.m3u8", ext="m3u8"))
         assert "Protocol: hls" in out
         assert "Ext: m3u8" in out
+
+    def test_dash_variant_without_container_is_shown_as_mpd(self):
+        out = _render(Stream.single("https://cdn.example/manifest.mpd", StreamProtocol.DASH))
+        assert "Protocol: dash" in _lines(out)
+        assert "Ext: mpd" in _lines(out)
+
+    def test_progressive_variant_without_container_has_an_unknown_ext(self):
+        out = _render(Stream.single("https://cdn.example/v", StreamProtocol.PROGRESSIVE))
+        assert "Ext: unknown" in _lines(out)
+
+    @pytest.mark.parametrize(
+        "container",
+        [
+            "https://cdn.example/PathC5b?BareC5b#FragC5b",
+            "//cdn.example/PathC5b",
+            "mp4?BareC5b",
+            "mp4\nPathC5b",
+            "BareC5b",
+        ],
+    )
+    def test_container_that_is_not_an_extension_is_hidden(self, container, leaked_markers):
+        out = _render(make_stream("https://cdn.example/v", ext=container))
+        assert leaked_markers(container) != []
+        assert leaked_markers(out) == []
+        assert "Ext: unknown" in _lines(out)
+
+    @pytest.mark.parametrize("container", ["mp4", "webm", "mkv", "3gp", "m2ts", "MP4"])
+    def test_ordinary_extensions_are_shown(self, container):
+        assert f"Ext: {container}" in _lines(_render(make_stream(ext=container)))
 
     def test_quality_table_lists_labelled_variants_only(self):
         out = _render(_stream())
@@ -197,11 +259,11 @@ class TestPrintDebugContent:
 
 @pytest.mark.unit
 class TestPrintDebugRendersDataLiterally:
-    def test_header_names_and_quality_labels_are_verbatim(self):
+    def test_quality_labels_are_verbatim(self):
         url = "https://cdn.example/v.mp4"
-        out = _render(make_stream(url, headers={"X-[b]Tag": "v"}, qualities={"[b]1080p[/b] :joy:": url}))
+        out = _render(make_stream(url, qualities={"[b]1080p[/b] :joy:": url}))
         assert "Quality: [b]1080p[/b] :joy:" in _lines(out)
-        assert _rows(out) == [["X-[b]Tag"], ["*", "[b]1080p[/b] :joy:", "cdn.example"]]
+        assert _rows(out) == [["*", "[b]1080p[/b] :joy:", "cdn.example"]]
 
     def test_labels_stay_bold(self):
         buf = io.StringIO()
@@ -334,6 +396,14 @@ class TestWarnUnsupportedHeaders:
         assert "Origin" in message
         for value in ("o.example", "ORIGIN", "UA-VALUE", "REF", "user-agent", "Referer"):
             assert value not in message
+
+    def test_vlc_warning_leaves_out_malformed_names(self, leaked_markers):
+        variant = make_stream(headers=dict.fromkeys((*_MALFORMED_HEADER_NAMES, "Origin"), "v")).default
+        with patch("alt_ani_cli.ui.progress.warn") as mock_warn:
+            warn_unsupported_headers(variant, "vlc")
+        [message] = [call.args[0] for call in mock_warn.call_args_list]
+        assert "Origin" in message
+        assert leaked_markers(message) == []
 
     def test_vlc_is_silent_when_every_header_is_supported(self):
         variant = make_stream(headers={"User-Agent": "u", "Referer": "r"}).default
