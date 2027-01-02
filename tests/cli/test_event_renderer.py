@@ -195,34 +195,11 @@ class TestDownloadLog:
             ConsoleEvents().emit(events.DownloadLog(redacted_line="x" * 20))
         assert capsys.readouterr().out == "x" * 20 + "\n"
 
-    def test_local_paths_untouched(self, console, capsys):
+    def test_failure_reason_reaches_the_terminal(self, console, capsys):
         with _terminal(200):
-            ConsoleEvents().emit(
-                events.DownloadLog(redacted_line=r"[download] Destination: C:\Users\Test\Videos\Show - ep4.mp4")
-            )
-        assert r"C:\Users\Test\Videos\Show - ep4.mp4" in capsys.readouterr().out
-
-    def test_engine_redacts_before_the_renderer_truncates(self, console, capsys):
-        head = "x" * 40 + " https://h.example/m.m3u8?token="
-        # Truncating first would keep "token=SECRET_…" — and a cut value no longer looks like a full query.
-        with _terminal(len(head) + 8):
-            download._EventLogger(ConsoleEvents()).info(head + "SECRET_TAIL_VALUE_THAT_IS_LONG")
-        out = capsys.readouterr().out
-        assert "SECRET" not in out
-        assert out.rstrip("\n") == head + "<redact…"
-
-    @pytest.mark.parametrize(("method", "prefix"), [("warning", "[warn] "), ("error", "[error] ")])
-    def test_ytdlp_warning_and_error_reach_the_terminal_redacted(self, console, capsys, method, prefix):
-        with _terminal(200):
-            getattr(download._EventLogger(ConsoleEvents()), method)("fragment failed: master.m3u8?token=SECRET&expires=123")
-        out = capsys.readouterr().out
-        assert out.startswith(prefix)
-        assert "SECRET" not in out and "123" not in out
-        assert "master.m3u8?token=<redacted>&expires=<redacted>" in out
-
-    def test_suppressed_ytdlp_chatter_prints_nothing(self, console, capsys):
-        download._EventLogger(ConsoleEvents()).info("[generic] Extracting URL: https://h/m?token=SECRET")
-        assert capsys.readouterr().out == ""
+            download.report_failure(ConsoleEvents(), "http_error", 403)
+        assert capsys.readouterr().out == "[error] HTTP 403\n"
+        assert console.calls == []
 
 
 @dataclass(frozen=True)

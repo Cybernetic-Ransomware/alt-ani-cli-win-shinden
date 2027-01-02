@@ -25,7 +25,20 @@ from alt_ani_core.transfer import (
     transfer,
 )
 
-from .servers import SECRET, Resource, ServerState, hls, random_body, replace_segment, serve
+from .servers import (
+    MARKED_HEADERS,
+    MARKED_PATH,
+    MARKED_TAIL,
+    REDIRECT_PATH,
+    SECRET,
+    Resource,
+    ServerState,
+    hls,
+    marked_variant,
+    random_body,
+    replace_segment,
+    serve,
+)
 
 pytestmark = pytest.mark.loopback
 
@@ -68,8 +81,8 @@ def _hls_variant(url: str) -> StreamVariant:
     return StreamVariant(url=f"{url}/v.m3u8", protocol=StreamProtocol.HLS)
 
 
-def _run(variant, work: Path, recorder: Recorder, resume=None, **kwargs):
-    sink = RecordingSink()
+def _run(variant, work: Path, recorder: Recorder, resume=None, sink: RecordingSink | None = None, **kwargs):
+    sink = sink or RecordingSink()
     try:
         return transfer(
             variant,
@@ -359,6 +372,131 @@ class TestHlsTransfer:
             with pytest.raises(ResumeRefused) as exc:
                 _run(_hls_variant(url), work, Recorder(), resume=validator)
         assert exc.value.reason == "manifest_unavailable"
+
+
+_MANUAL_LINES = [
+    ("debug", "[generic] LastC5b: Downloading webpage"),
+    ("info", "[download] Destination: LastC5b"),
+    ("warning", "Retrying https://cdn.example/PathC5b?sig=NamedC5b&BareC5b#FragC5b"),
+    ("error", "Authorization: Bearer AuthC5b"),
+]
+
+
+def _logger_given_to_ytdlp(work: Path, sink: RecordingSink, cancel: CancelToken, monkeypatch):
+    seen = []
+
+    def capture(opts, _guard):
+        seen.append(opts["logger"])
+        raise ResumeRefused("captured")
+
+    monkeypatch.setattr(transfer_module, "_bound_ydl", capture)
+    with pytest.raises(ResumeRefused):
+        transfer(_hls_variant("http://127.0.0.1:9"), work, events=sink, cancel=cancel)
+    return seen[0]
+
+
+@pytest.mark.unit
+class TestLoggerKeepsYtdlpTextInside:
+    @pytest.mark.parametrize(("method", "line"), _MANUAL_LINES)
+    def test_no_line_becomes_an_event(self, work, monkeypatch, leaked_markers, method, line):
+        sink = RecordingSink()
+        assert leaked_markers(line) != []
+        getattr(_logger_given_to_ytdlp(work, sink, CancelToken(), monkeypatch), method)(line)
+        assert sink.events == []
+
+    @pytest.mark.parametrize(("method", "line"), [entry for entry in _MANUAL_LINES if entry[0] != "info"])
+    def test_a_dropped_line_is_still_a_stop_checkpoint(self, work, monkeypatch, method, line):
+        token = CancelToken()
+        logger = _logger_given_to_ytdlp(work, RecordingSink(), token, monkeypatch)
+        token.cancel()
+        with pytest.raises(OperationCancelled):
+            getattr(logger, method)(line)
+
+
+@pytest.mark.unit
+class TestRealYtdlpLeaksNothing:
+    """Runs the installed yt-dlp; only the server is ours."""
+
+    def _server(self, **kwargs) -> ServerState:
+        resource = Resource(random_body(300_000), '"e1"')
+        return ServerState(resources={MARKED_PATH: resource, REDIRECT_PATH: resource}, **kwargs)
+
+    @pytest.mark.parametrize("redirected", [False, True])
+    def test_success(self, work, capfd, leaked_markers, redirected):
+        state = self._server(redirects={MARKED_PATH: f"{REDIRECT_PATH}?sig=NamedC5b"} if redirected else {})
+        sink, recorder = RecordingSink(), Recorder()
+        with serve(state) as url:
+            result = _run(marked_variant(url), work, recorder, sink=sink)
+        assert result.media.read_bytes() == state.resources[MARKED_PATH].body
+        assert recorder.events[:2] == ["validator", "progress"]
+        method, target, headers = state.requests[0]
+        assert (method, target) == ("GET", MARKED_TAIL)
+        assert MARKED_HEADERS.items() <= headers.items()
+        assert (REDIRECT_PATH in [path for _, path, *_ in state.log]) is redirected
+        assert leaked_markers(*sink.events, *capfd.readouterr(), recorder.validator, result) == []
+
+    @pytest.mark.parametrize("failure", [503, "drop"])
+    def test_retry_that_succeeds(self, work, leaked_markers, failure):
+        state = self._server(get_failures={2: failure})
+        sink, recorder = RecordingSink(), Recorder()
+        with serve(state) as url:
+            result = _run(marked_variant(url), work, recorder, sink=sink)
+        assert state.gets == 3
+        assert result.media.read_bytes() == state.resources[MARKED_PATH].body
+        assert "progress" in recorder.events
+        assert leaked_markers(*sink.events) == []
+
+    def test_hls_fragment_retry(self, work):
+        state = ServerState()
+        whole = hls(state)
+        failed: list[str] = []
+
+        def fail_first_segment(method, path):
+            if method == "GET" and path == "/seg0.ts" and not failed:
+                failed.append(path)
+                state.forbidden_query = f"seg0.ts?tok={SECRET}"
+            else:
+                state.forbidden_query = None
+
+        state.on_request = fail_first_segment
+        sink = RecordingSink()
+        with serve(state) as url:
+            result = _run(_hls_variant(url), work, Recorder(), sink=sink)
+        segments = [path for method, path, *_ in state.log if method == "GET" and path.endswith(".ts")]
+        assert segments[:2] == ["/seg0.ts", "/seg0.ts"] and len(segments) == 7
+        assert result.media.read_bytes() == whole
+        assert SECRET not in repr(sink.events)
+
+    @pytest.mark.parametrize("failing_get", [1, 2], ids=["probe", "media"])
+    def test_final_http_error(self, work, capfd, leaked_markers, failing_get):
+        state = self._server(get_failures={failing_get: 403})
+        sink = RecordingSink()
+        with serve(state) as url, pytest.raises(TransferFailed) as info:
+            _run(marked_variant(url), work, Recorder(), sink=sink)
+        assert (info.value.category, info.value.http_status) == ("http_error", 403)
+        assert leaked_markers(info.value, *sink.events, *capfd.readouterr()) == []
+        assert info.value.__cause__ is None and info.value.__context__ is None
+        assert sink.of(DownloadLog) == [DownloadLog(redacted_line="[error] HTTP 403")]
+
+    @pytest.mark.parametrize("failure", [503, "drop", "stall"])
+    def test_stop_during_a_retry_does_not_wait_for_progress(self, work, leaked_markers, failure):
+        state = self._server(get_failures=dict.fromkeys(range(2, 20), failure))
+        recorder, sink = Recorder(), RecordingSink()
+        state.on_request = lambda *_: recorder.cancel.cancel() if state.gets == 2 else None
+        with serve(state) as url, pytest.raises(OperationCancelled) as info:
+            _run(marked_variant(url), work, recorder, sink=sink, socket_timeout=0.5)
+        assert state.gets == 2
+        assert "progress" not in recorder.events
+        assert leaked_markers(info.value, *sink.events) == []
+
+    def test_stop_while_ytdlp_reports_an_error_keeps_its_exception_inside(self, work, leaked_markers):
+        state = self._server(get_failures={1: 403})
+        recorder, sink = Recorder(), RecordingSink()
+        state.on_request = lambda *_: recorder.cancel.cancel()
+        with serve(state) as url, pytest.raises(OperationCancelled) as info:
+            _run(marked_variant(url), work, recorder, sink=sink)
+        assert leaked_markers(info.value) == []
+        assert sink.events == []
 
 
 @pytest.mark.unit

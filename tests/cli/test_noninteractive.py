@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import quote
 
 import pytest
+from offline.servers import MARKED_PATH, REDIRECT_PATH, Resource, ServerState, marked_variant, random_body, serve
 from yt_dlp.networking import Response
 from yt_dlp.networking.exceptions import HTTPError
 
@@ -22,7 +23,7 @@ from alt_ani_core.extract import HOST_RULES, HostRule, dood
 from alt_ani_core.extract.common import ExtractError
 from alt_ani_core.history.sqlite import SqliteHistory
 from alt_ani_core.messages import MESSAGES
-from alt_ani_core.models import ExtractionFailure, SearchResults, SeriesHit
+from alt_ani_core.models import ExtractionFailure, SearchResults, SeriesHit, Stream
 from alt_ani_core.rules.health import HostState
 from alt_ani_core.services.engine import Engine
 from alt_ani_core.testing import FakeResponse, InMemoryHistory, make_stream
@@ -1352,6 +1353,50 @@ class TestMainYtdlpError:
         assert leaked_markers(captured.out, captured.err, console.text, log) == []
         (warning,) = [text for text in console.of("warn") if MESSAGES["ytdlp"][category].format(status=status) in text]
         assert "playera.example" in warning
+
+
+@pytest.mark.unit
+@pytest.mark.loopback
+class TestMainRealDownload:
+    """Only the extractor is replaced."""
+
+    def _download(self, state, site, run_main):
+        site.series([_EP1])
+        site.episode(_EP1, [_PLAYER_A])
+        with (
+            serve(state) as url,
+            patch(
+                "alt_ani_core.services.episode_session.extract.resolve",
+                return_value=Stream(variants=(marked_variant(url),)),
+            ),
+        ):
+            return run_main(["--url", SERIES_URL, "-d", "-e", "1"])
+
+    @pytest.mark.parametrize("failures", [{}, {4: 503}], ids=["first-try", "after-a-retry"])
+    def test_success(self, failures, site, run_main, console, cli_paths, capfd, diag_log, leaked_markers):
+        body = random_body(300_000)
+        state = ServerState(
+            resources={REDIRECT_PATH: Resource(body)}, redirects={MARKED_PATH: REDIRECT_PATH}, get_failures=failures
+        )
+        assert self._download(state, site, run_main).code is None
+        # each address is probed once before the media request
+        assert state.gets == 4 + len(failures)
+        saved = cli_paths.downloads_dir / "Fate - ep1.mp4"
+        assert saved.read_bytes() == body
+        assert console.of("success") == [CONTENT["download"]["saved"].format(path=saved)]
+        (entry,) = SqliteHistory(cli_paths.history_db).download_entries()
+        assert entry.episodes == {1.0}
+        assert leaked_markers(*capfd.readouterr(), console.text, diag_log()) == []
+
+    def test_final_error(self, site, run_main, console, cli_paths, capfd, diag_log, leaked_markers):
+        state = ServerState(resources={MARKED_PATH: Resource(b"x")}, get_failures={1: 403})
+        assert self._download(state, site, run_main).code == 1
+        assert console.of("error") == [EXCEPTIONS_PL["download"]["failed"]]
+        assert console.of("success") == []
+        assert SqliteHistory(cli_paths.history_db).download_entries() == []
+        out, err = capfd.readouterr()
+        assert leaked_markers(out, err, console.text, diag_log()) == []
+        assert out == "[error] HTTP 403\n"
 
 
 @pytest.mark.unit

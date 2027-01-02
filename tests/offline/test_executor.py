@@ -7,7 +7,7 @@ import pytest
 from alt_ani_core.errors import ExecutorBusyError
 from alt_ani_core.history.ownership import ExecutorOwnership
 from alt_ani_core.models import Stream, StreamProtocol, StreamVariant
-from alt_ani_core.services.offline.events import InteractionRequired
+from alt_ani_core.services.offline.events import InteractionRequired, JobProgress
 from alt_ani_core.services.offline.interaction import InteractionGrant, InteractionNeeded
 from alt_ani_core.services.offline.sources import SourceUnavailable
 from alt_ani_core.state import (
@@ -483,9 +483,11 @@ class TestResumeAcrossRestarts:
 class TestNoSecretsPersisted:
     def test_urls_tokens_and_etags_never_reach_the_database_or_events(self, tmp_path):
         sink = RecordingSink()
-        server = ServerState(resources={"/v.mp4": Resource(random_body(200_000), f'"{SECRET}"')})
+        # yt-dlp repeats the last path segment alone, without the rest of the URL
+        server = ServerState(resources={f"/{SECRET}": Resource(random_body(200_000), f'"{SECRET}"')})
         with serve(server) as url:
-            queue, state, _ = make_queue(tmp_path, _single(url), events=sink)
+            sources = FakeSources([player("1")], {"1": lambda _fresh: progressive(f"{url}/{SECRET}")})
+            queue, state, _ = make_queue(tmp_path, sources, events=sink)
             (job,) = queue.enqueue(SERIES, [episode(1)], DownloadCriteria()).added
             queue.start()
             try:
@@ -494,4 +496,5 @@ class TestNoSecretsPersisted:
                 queue.close()
         for path in tmp_path.glob("history.db*"):
             assert SECRET.encode() not in path.read_bytes()
+        assert sink.of(JobProgress)
         assert SECRET not in repr(sink.events)

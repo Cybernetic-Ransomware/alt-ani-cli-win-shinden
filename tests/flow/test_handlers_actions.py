@@ -2,15 +2,17 @@ import shlex
 from unittest.mock import MagicMock, patch
 
 import pytest
+from offline.servers import MARKED_PATH, Resource, ServerState, marked_variant, random_body, serve
 
 from alt_ani_cli.args import CliOptions
 from alt_ani_cli.content import CONTENT, EXCEPTIONS_PL
+from alt_ani_cli.event_renderer import ConsoleEvents
 from alt_ani_cli.flow.handlers import HANDLERS, handle_run_action
 from alt_ani_cli.flow.state import BACK, Screen
 from alt_ani_cli.player.runner import PlayResult
 from alt_ani_core import diagnostics
 from alt_ani_core.errors import DownloadFailedError, DownloadTargetError, PlayerNotFoundError
-from alt_ani_core.models import EpisodeListing
+from alt_ani_core.models import EpisodeListing, Stream
 from alt_ani_core.testing import make_stream
 
 from .support import (
@@ -534,6 +536,33 @@ class TestHandleRunActionDownloadFailure:
             result = handle_run_action(state)
         assert result is Screen.PLAYER_PICK
         assert state.ep_idx == 0
+
+
+@pytest.mark.unit
+@pytest.mark.loopback
+class TestRealDownloadLeaksNothing:
+    @pytest.mark.parametrize("failures", [{}, {2: 503}, {1: 403}], ids=["first-try", "after-a-retry", "final-error"])
+    def test_terminal_and_log(self, failures, make_engine, capfd, leaked_markers, cli_paths):
+        body = random_body(300_000)
+        server = ServerState(resources={MARKED_PATH: Resource(body)}, get_failures=failures)
+        diagnostics.configure(cli_paths.diagnostics_dir)
+        with serve(server) as url:
+            resolved = resolved_for(PLAYER, Stream(variants=(marked_variant(url),)))
+            state = download_state(resolved=resolved, engine=make_engine(events=ConsoleEvents()))
+            result = handle_run_action(state)
+        out, err = capfd.readouterr()
+        (log_file,) = cli_paths.diagnostics_dir.glob("session_*.log")
+        log = log_file.read_text(encoding="utf-8")
+        saved = cli_paths.downloads_dir / "Fate - ep1.mp4"
+        assert leaked_markers(out, err, log) == []
+        assert "event=download_result" in log
+        if 1 in failures:
+            assert result is Screen.PLAYER_PICK and state.expired_ids == {PLAYER.online_id}
+            assert "[error] HTTP 403" in out
+            assert not saved.exists() and state.downloaded_eps == set()
+        else:
+            assert result is Screen.EPISODE_DISPATCH and state.downloaded_eps == {1.0}
+            assert saved.read_bytes() == body
 
 
 @pytest.mark.unit
