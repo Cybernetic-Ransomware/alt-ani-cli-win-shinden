@@ -19,7 +19,7 @@ from rich.text import Text
 from alt_ani_cli.content import CONTENT
 from alt_ani_cli.ui import progress
 from alt_ani_core.models import EpisodeRow, PlayerEntry, PlayerSource, RelatedSeries, SeriesHit, SeriesMetadata, SeriesRef
-from alt_ani_core.redaction import redact_text
+from alt_ani_core.redaction import UNKNOWN_HOST, display_host
 
 _RES_RE = re.compile(r"(\d+)")
 _M = CONTENT["menu"]
@@ -489,17 +489,25 @@ def select_episodes(
 
 
 _MAX_SOURCE_TEXT = 30
+# anything that may be (part of) a URL; prose punctuation as in "AniDB / MAL" or "Kto wie?" stays plain text
+_URL_LIKE_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\\=]|^[/?#&:]|[/#&:](?:\S|$)|\S[/#&@]|\?.|%[0-9A-Fa-f]{2}")
+
+
+def _source_text(source: str) -> str:
+    text = source.strip()
+    host = display_host(text)
+    return text if host == UNKNOWN_HOST and not _URL_LIKE_RE.search(text) else host
 
 
 def _source_host(source: str) -> str | None:
-    """Shorten a source URL to its registrable domain; non-URL text is truncated."""
-    host = urlparse(source).hostname
-    if host:
+    """Shorten a source URL to its registrable domain; non-URL text is truncated, a malformed URL is left out."""
+    host = display_host(source.strip())
+    if host != UNKNOWN_HOST:
         host = host.removeprefix("www.")
         parts = host.split(".")
         return ".".join(parts[-2:]) if len(parts) > 2 else host
     text = source.strip()
-    if not text:
+    if not text or _URL_LIKE_RE.search(text):
         return None
     return text if len(text) <= _MAX_SOURCE_TEXT else text[: _MAX_SOURCE_TEXT - 1] + "…"
 
@@ -549,10 +557,10 @@ def format_player_source(p: PlayerEntry, resolved: PlayerSource | None) -> tuple
     lines = []
     if p.subs_author:
         lines.append(_pl["source_author"].format(author=p.subs_author))
-    if p.source:
-        lines.append(_pl["source_url"].format(url=redact_text(p.source)))
+    if p.source and p.source.strip():
+        lines.append(_pl["source_url"].format(host=_source_text(p.source)))
     if resolved:
-        lines.append(_pl["source_embed"].format(url=redact_text(resolved.embed_url)))
+        lines.append(_pl["source_embed"].format(host=display_host(resolved.embed_url)))
     body = "\n".join(lines) or _pl["source_empty"]
     return _pl["source_header"].format(player=p.player), body
 

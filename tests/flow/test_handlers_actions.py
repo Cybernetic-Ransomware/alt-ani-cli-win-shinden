@@ -304,7 +304,7 @@ class TestHandleRunActionHistoryTracking:
         assert state.engine.history.watch_calls == []
 
     def test_debug_action_does_not_update_history(self):
-        # Showing the debug link table is not the same as watching the episode.
+        # Showing stream diagnostics is not the same as watching the episode.
         state = _play_state(episode_action="debug")
         with (
             patch("alt_ani_cli.flow.handlers.playback.print_debug") as mock_debug,

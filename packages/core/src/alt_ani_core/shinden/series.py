@@ -50,7 +50,7 @@ class _EpisodePage:
 def parse_series_url(url: str) -> SeriesRef:
     m = _SERIES_URL_RE.search(url)
     if not m:
-        raise ParseError(EXCEPTIONS["series"]["parse_error"].format(url=repr(url)))
+        raise ParseError(EXCEPTIONS["series"]["parse_error"])
     kind, series_id = m.group(1), m.group(2)
     slug = m.group(3).split("/")[0]
     return SeriesRef(

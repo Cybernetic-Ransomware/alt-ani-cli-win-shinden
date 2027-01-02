@@ -23,13 +23,13 @@ MESSAGES: dict[str, dict[str, str]] = {
         "unexpected_iframe_src": "iframe src is not an http(s) URL for online_id={online_id}",
     },
     "series": {
-        "parse_error": "Cannot extract series ID from URL: {url}",
+        "parse_error": "Cannot extract series ID from the given URL",
         "age_gate": "Shinden requires age verification (18+) for this series.\n"
         "Log in to shinden.pl in your browser and confirm age, then copy the session cookies to a cookies "
         "file or use --url with a logged-in session.",
     },
     "episode": {
-        "parse_error": "No provider handles this episode URL: {url}",
+        "parse_error": "No provider handles the given episode URL",
     },
     "shinden": {
         "parser_drift": "shinden page structure changed ({page}): {detail}. The parser needs an update.",

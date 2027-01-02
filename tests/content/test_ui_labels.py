@@ -181,7 +181,12 @@ class TestTemplatePlaceholders:
             (("progress", "host_last_resort"), ("{host}",)),
             (("progress", "host_dropped"), ("{host}",)),
             (("progress", "prefetch_stopped"), ("{reason}",)),
-            (("progress", "network_error"), ("{exc}",)),
+            (("progress", "network_error"), ("{reason}",)),
+            (("progress", "network_error_host"), ("{reason}", "{host}")),
+            (("progress", "http_error"), ("{status}", "{host}")),
+            (("progress", "flaresolverr_unreachable"), ("{host}",)),
+            (("menu", "player", "source_url"), ("{host}",)),
+            (("menu", "player", "source_embed"), ("{host}",)),
             (("progress", "access_blocked"), ("{number", "{reason}")),
             (("progress", "sources_exhausted"), ("{number",)),
             (("menu", "sources_exhausted", "fallback_invalid"), ("{n}",)),
@@ -305,8 +310,13 @@ class TestErrorText:
         assert error_text(exc) == message
 
     def test_other_series_codes_are_not_localized(self):
-        message = text("series.parse_error", url="shinden.pl/x")
-        assert error_text(ParseError(message).coded("series.parse_error", url="shinden.pl/x")) == message
+        message = text("series.parse_error")
+        assert error_text(ParseError(message).coded("series.parse_error")) == message
+
+    @pytest.mark.parametrize("catalog", [MESSAGES, EXCEPTIONS_PL], ids=["en-us", "pl-pl"])
+    @pytest.mark.parametrize("kind", ["series", "episode"])
+    def test_refused_url_messages_have_no_place_for_the_input(self, catalog, kind):
+        assert _fields(catalog[kind]["parse_error"]) == set()
 
     def test_uncoded_error_is_rendered_from_its_own_text(self):
         assert error_text(ShindenError("plain failure")) == "plain failure"

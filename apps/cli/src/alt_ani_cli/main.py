@@ -28,7 +28,7 @@ from alt_ani_core.errors import (
     ShindenXhrError,
 )
 from alt_ani_core.history.sqlite import SqliteHistory
-from alt_ani_core.redaction import redact_text
+from alt_ani_core.redaction import UNKNOWN_HOST, display_host
 from alt_ani_core.rules import xhr as xhr_rules
 from alt_ani_core.services.engine import Engine
 from alt_ani_core.transport.api import HttpStatusError, TransportError
@@ -69,13 +69,24 @@ def _open_history(cli_paths: CliPaths) -> SqliteHistory:
 
 def _report_http_error(exc: HttpStatusError) -> None:
     url = exc.url or ""
-    progress.error(_PROG["http_error"].format(status=exc.status, url=redact_text(url)))
+    progress.error(_PROG["http_error"].format(status=exc.status, host=display_host(url)))
     if exc.status == 403 and SHINDEN_BASE in url:
         solver = paths.flaresolverr_url()
         if solver:
-            progress.warn(_PROG["flaresolverr_unreachable"].format(url=redact_text(solver)))
+            progress.warn(_PROG["flaresolverr_unreachable"].format(host=display_host(solver)))
         else:
             progress.warn(_PROG["cloudflare_hint"])
+
+
+def _report_transport_error(exc: TransportError) -> None:
+    """The library's own text may quote a URL, so only the kind of failure is shown."""
+    reasons = _PROG["network_error_reasons"]
+    reason = reasons.get(exc.kind, reasons["network_error"])
+    host = display_host(exc.url or "")
+    if host == UNKNOWN_HOST:
+        progress.error(_PROG["network_error"].format(reason=reason))
+    else:
+        progress.error(_PROG["network_error_host"].format(reason=reason, host=host))
 
 
 def main(argv: Sequence[str] | None = None) -> None:  # noqa: C901
@@ -130,7 +141,7 @@ def main(argv: Sequence[str] | None = None) -> None:  # noqa: C901
         sys.exit(1)
     except TransportError as exc:
         diagnostics.session_end("error", type(exc).__name__)
-        progress.error(_PROG["network_error"].format(exc=redact_text(exc)))
+        _report_transport_error(exc)
         sys.exit(1)
     except (
         AntiBotError,

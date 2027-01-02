@@ -1,5 +1,6 @@
 """Tests for ui/menus — no TTY needed: InquirerPy prompts are driven through a pipe."""
 
+from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -468,6 +469,35 @@ class TestRunKeyedPicker:
 _PLAYER = PlayerEntry(online_id="p1", player="CDA", lang_audio="jp", lang_subs="pl", max_res="1080p")
 
 
+_PLAIN_SOURCES = ("own translation", "AniDB / MAL", "Tom & Jerry", "Grupa: Subs", "Kto wie?", "subs.example", "100% własne")
+_MALFORMED_SOURCES = (
+    "https://[::1/PathC5b",
+    "https://subs.example:PathC5b/",
+    "https:///PathC5b",
+    "https://subs.example/\x1b[2JPathC5b",
+    "//subs.example/PathC5b",
+    "ftp://UserC5b:PassC5b@subs.example/",
+    "subs.example/PathC5b",
+    "/PathC5b",
+    "?BareC5b",
+    "&BareC5b",
+    "sig=NamedC5b",
+    "#FragC5b",
+    "PathC5b/",
+    "PathC5b#",
+    "PathC5b /",
+    "/ PathC5b",
+    "? BareC5b",
+    "& BareC5b",
+    "# FragC5b",
+    "subs.example/ PathC5b",
+    "v.mp4? BareC5b",
+    "UserC5b@ subs.example",
+    "UserC5b@subs.example",
+    "zobacz https://subs.example/PathC5b",
+)
+
+
 @pytest.mark.unit
 class TestSourceHost:
     def test_url_shortened_to_registrable_domain(self):
@@ -490,6 +520,18 @@ class TestSourceHost:
 
     def test_blank_returns_none(self):
         assert _source_host("   ") is None
+
+    def test_padding_around_a_url_is_ignored(self):
+        assert _source_host(" https://subs.example/PathC5b \n") == "subs.example"
+
+    @pytest.mark.parametrize("text", _PLAIN_SOURCES)
+    def test_plain_descriptions_are_kept(self, text):
+        assert _source_host(text) == text
+
+    @pytest.mark.parametrize("source", _MALFORMED_SOURCES)
+    def test_malformed_url_is_neither_shown_nor_raised(self, source, leaked_markers):
+        assert leaked_markers(source) != []
+        assert _source_host(source) is None
 
 
 @pytest.mark.unit
@@ -526,6 +568,13 @@ class TestSelectPlayerOnce:
         ):
             select_player_once([_PLAYER], sources=sources)
         assert any("kerapoxy.cc" in line for line in printed)
+
+    def test_malformed_source_url_does_not_break_the_list(self, monkeypatch, capsys):
+        monkeypatch.setattr("alt_ani_cli.ui.menus._USE_INQUIRER", False)
+        with patch("builtins.input", return_value="1"):
+            select_player_once([replace(_PLAYER, source="https://[::1/PathC5b", subs_author="Mioro-Subs")])
+        first = capsys.readouterr().out.splitlines()[0]
+        assert "Mioro-Subs" in first and "PathC5b" not in first
 
     def test_fallback_offers_the_browser_after_the_numbered_sources(self, monkeypatch, capsys):
         monkeypatch.setattr("alt_ani_cli.ui.menus._USE_INQUIRER", False)
@@ -630,26 +679,43 @@ class TestFormatPlayerSource:
         title, body = format_player_source(p, resolved)
         assert "CDA" in title
         assert "Mioro-Subs" in body
-        assert "https://miorosubs.com/" in body
-        assert "https://ebd.cda.pl/620x395/xyz" in body
+        assert body.splitlines()[1:] == ["Źródło: miorosubs.com", "Embed:  ebd.cda.pl"]
 
-    def test_query_values_redacted_for_display_only(self):
-        source = "https://subs.example/release?id=7&token=SRC_SECRET"
-        embed_url = "https://player.example/e/abc123?sig=EMBED_SECRET"
+    def test_urls_are_reduced_to_hosts_for_display_only(self, leaked_markers):
+        source = "https://UserC5b:PassC5b@WWW.Subs.Example:8443/PathC5b?sig=NamedC5b&BareC5b#FragC5b"
+        embed_url = "https://player.example/EmbedPathC5b?sig=EmbedNamedC5b&EmbedBareC5b#EmbedFragC5b"
         p = PlayerEntry(online_id="p1", player="CDA", lang_audio="jp", lang_subs="pl", subs_author="Mioro-Subs", source=source)
         resolved = PlayerSource(online_id="p1", host="player.example", embed_url=embed_url)
         title, body = format_player_source(p, resolved)
-        assert "SRC_SECRET" not in body and "EMBED_SECRET" not in body and "=7" not in body
-        assert "Mioro-Subs" in body
-        assert "subs.example/release?id=<redacted>&token=<redacted>" in body
-        assert "player.example/e/abc123?sig=<redacted>" in body
-        assert "Źródło:" in body and "Embed:" in body
+        assert len(leaked_markers(source, embed_url)) == 10
+        assert leaked_markers(title, body) == []
+        assert body.splitlines() == ["Autor:  Mioro-Subs", "Źródło: www.subs.example", "Embed:  player.example"]
         assert p.source == source and resolved.embed_url == embed_url
 
-    def test_no_info_renders_empty_message(self):
-        title, body = format_player_source(_PLAYER, None)
+    def test_source_without_a_resolved_embed(self):
+        p = replace(_PLAYER, source="https://subs.example/PathC5b")
+        assert format_player_source(p, None)[1] == "Źródło: subs.example"
+
+    @pytest.mark.parametrize("text", _PLAIN_SOURCES)
+    def test_plain_source_description_is_kept(self, text):
+        assert format_player_source(replace(_PLAYER, source=text), None)[1] == f"Źródło: {text}"
+
+    @pytest.mark.parametrize("url", _MALFORMED_SOURCES)
+    def test_malformed_urls_become_a_placeholder(self, url):
+        resolved = PlayerSource(online_id="p1", host="unknown-host", embed_url=url)
+        _, body = format_player_source(replace(_PLAYER, source=url), resolved)
+        assert body.splitlines() == ["Źródło: unknown-host", "Embed:  unknown-host"]
+
+    def test_malformed_source_does_not_hide_the_embed(self):
+        resolved = PlayerSource(online_id="p1", host="player.example", embed_url="https://player.example/e/1")
+        _, body = format_player_source(replace(_PLAYER, source="https://[::1/PathC5b"), resolved)
+        assert body.splitlines() == ["Źródło: unknown-host", "Embed:  player.example"]
+
+    @pytest.mark.parametrize("source", [None, "", "  "])
+    def test_no_info_renders_empty_message(self, source):
+        title, body = format_player_source(replace(_PLAYER, source=source), None)
         assert "CDA" in title
-        assert body  # the "no info" message, never blank
+        assert body == CONTENT["menu"]["player"]["source_empty"]
 
 
 @pytest.mark.unit
@@ -803,6 +869,13 @@ class TestFallbackInterruptAndEof:
         assert mock_input.call_count == 3
         out = capsys.readouterr().out
         assert sum(out.count(marker) for marker in _INVALID_MARKERS) == 2
+
+    def test_url_prompt_repeats_until_a_shinden_url(self, capsys):
+        with patch(
+            "builtins.input", side_effect=["https://[::1/x", "https://evil.example/", "https://shinden.pl/series/1-fate"]
+        ):
+            assert prompt_url() == "https://shinden.pl/series/1-fate"
+        assert capsys.readouterr().out.count(CONTENT["menu"]["url"]["fallback_invalid"]) == 2
 
     @pytest.mark.parametrize("prompt", [prompt_search_query, prompt_url])
     def test_text_prompt_ctrl_c_goes_back(self, prompt):
