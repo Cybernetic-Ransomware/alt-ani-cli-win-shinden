@@ -451,6 +451,7 @@ def test_batch_result_codes(code, shown):
     [
         ("Cookie: sid=CookieC5g", "Cookie: <redacted>"),
         ("Basic dXNlcjpwYXNz", "Basic <redacted>"),
+        ('password="Open SecretC5g" część 2', "password=<redacted> część 2"),
         ("//cdn.example/PathC5g?BareC5g#FragC5g", "<redacted>"),
         ("Łowcy & Smoki", "Łowcy & Smoki"),
     ],

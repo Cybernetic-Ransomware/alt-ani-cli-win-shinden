@@ -1449,16 +1449,26 @@ class TestXhrPolicy:
         assert "http_status=404" in written and "xhr_outcome=next_player" in written
         assert list(engine.health._hosts) == [embed_host(second.online_id)]
 
-    def test_credentials_in_a_source_name_stay_out_of_its_failure_event(self, opened, embed_seam, extract_seam, sink):
+    @pytest.mark.parametrize(
+        ("name", "shown"),
+        [
+            ("Cookie: sid=CookieC5g", "Cookie: <redacted>"),
+            ('auth="Bearer abc123"', "auth=<redacted>"),
+            ("Ep Basic dXNlcjpwYXNz.", "Ep Basic <redacted>."),
+        ],
+    )
+    def test_credentials_in_a_source_name_stay_out_of_its_failure_event(
+        self, opened, embed_seam, extract_seam, sink, name, shown
+    ):
         _engine, session = opened()
-        chosen = replace(_PLAYER, player="Cookie: sid=CookieC5g")
+        chosen = replace(_PLAYER, player=name)
         embed_seam.side_effect = _xhr(http_status=404)
 
         with pytest.raises(SourcesExhaustedError) as exc_info:
             session.resolve(chosen)
 
-        assert [event.player for event in sink.of(SourceAttemptFailed)] == ["Cookie: <redacted>"]
-        assert exc_info.value.attempts[0].source.player == "Cookie: sid=CookieC5g"
+        assert [event.player for event in sink.of(SourceAttemptFailed)] == [shown]
+        assert exc_info.value.attempts[0].source.player == name
 
     def test_xhr_failure_never_feeds_host_health(self, session, engine, embed_seam, extract_seam, diag):
         _prime_cache(session, embed_seam, _PLAYER, _EMBED)

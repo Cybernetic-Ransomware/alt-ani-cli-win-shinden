@@ -10,6 +10,7 @@ from alt_ani_cli.flow.handlers import HANDLERS, run_interactive
 from alt_ani_cli.flow.state import BACK, FlowState, Screen
 from alt_ani_cli.player.runner import PlayResult
 from alt_ani_cli.ui import progress
+from alt_ani_core import download
 from alt_ani_core.errors import NoStreamError
 from alt_ani_core.events import SourceAttemptFailed
 from alt_ani_core.models import EpisodeListing
@@ -698,6 +699,29 @@ class TestCredentialsInNames:
         assert offered == [["Cookie: sid=CookieC5g", PLAYER2.player]] * 2
         assert downloads.outcomes == [("failed", 8.0), ("downloaded", 8.0)]
         assert {call["ref"].title for call in downloads.calls} == {ref.title}
+        assert [entry.series for entry in engine.history.download_entries()] == [ref]
+
+    def test_kept_file_is_shown_without_its_name(self, make_engine, cli_paths, shinden, rich_output):
+        engine = make_engine(xhr_backend="api4")
+        cli_paths.downloads_dir.mkdir(parents=True, exist_ok=True)
+        final = cli_paths.downloads_dir / "Fate httpscdnexamplevmp4sigUrlC5g - ep8.mp4"
+        final.write_bytes(b"old")
+        with (
+            patch("yt_dlp.YoutubeDL") as mock_ydl,
+            patch("alt_ani_cli.ui.menus._run_keyed_picker", return_value="skip") as mock_choice,
+        ):
+            ydl = mock_ydl.return_value.__enter__.return_value
+            ydl.extract_info.return_value = {"ext": "mp4", "protocol": "m3u8_native"}
+            ydl.prepare_filename.return_value = str(final)
+            ref, _offered, _play = self._run(engine, cli_paths, shinden, action="download", downloads=download.run)
+
+        shown = rich_output()
+        assert "C5g" not in shown
+        assert "Plik już istnieje" in shown and shown.count("<redacted> - ep8.mp4") == 2
+        assert "Zapisano" not in shown
+        mock_choice.assert_called_once()
+        ydl.process_ie_result.assert_not_called()
+        assert [path.read_bytes() for path in cli_paths.downloads_dir.iterdir()] == [b"old"] and final.exists()
         assert [entry.series for entry in engine.history.download_entries()] == [ref]
 
     def test_playback_report(self, make_engine, cli_paths, shinden, rich_output):

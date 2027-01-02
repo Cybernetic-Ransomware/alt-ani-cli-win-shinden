@@ -462,6 +462,9 @@ class TestLabels:
             "No.Six/Nine?!",
             "Vol.2/3?Finał",
             "Authorization",
+            "Basic Instinct...",
+            "Bearer of Basic Things.",
+            'Smoki "Łowcy i Spółka" część 2',
         ],
     )
     def test_ordinary_names_stay_exact(self, text):
@@ -502,11 +505,33 @@ class TestLabels:
             ("cdn.example/video#FragC5g", "<redacted>"),
             ("cdn.example?BareC5g", "<redacted>"),
             ("192.0.2.1:8080/v?BareC5g", "<redacted>"),
+            ("Ep Basic dXNlcjpwYXNz.", "Ep Basic <redacted>."),
+            ("Ep Basic dXNlcjpwYXNz, część 2", "Ep Basic <redacted>, część 2"),
+            ("Ep Basic dXNlcjpwYXNz...", "Ep Basic <redacted>..."),
+            ("Ep Basic dXNlcjpwYXNz…", "Ep Basic <redacted>…"),
+            ("Ep Basic dXNlcjpwYQ==.", "Ep Basic <redacted>."),
+            ("Bearer basic-C5gAbCdEf0123456789", "Bearer <redacted>"),
+            ("Bearer bearer-C5gAbCdEf0123456789", "Bearer <redacted>"),
+            ("Bearer demo-C5gAbCdEf0123456789", "Bearer <redacted>"),
+            ("Basic Bearer: AuthC5g", "Basic Bearer: <redacted>"),
+            ("Ep Bearer abc.C5gAbCdEf.0123 część 2", "Ep Bearer <redacted> część 2"),
+            ('auth="Bearer abc123"', "auth=<redacted>"),
+            ('password="Open SecretC5g" część 2', "password=<redacted> część 2"),
+            ("Ep password = 'Open SecretC5g' część 2", "Ep password = <redacted> część 2"),
+            ('password="it\'s SecretC5g" część 2', "password=<redacted> część 2"),
+            (r'password="a \"b\" SecretC5g" część 2', "password=<redacted> część 2"),
+            ('password="Open SecretC5g', "password=<redacted>"),
+            ('password="Open https://h.example/x" część 2', "password=<redacted> część 2"),
+            ('token="Basic A=Bearer AuthC5g"', "token=<redacted>"),
+            ('token=Bearer "abc 123" część 2', "token=<redacted> część 2"),
+            ("token=Basic Bearer abc123 część 2", "token=<redacted> część 2"),
+            ('Cookie: sid="a b"; x=abc123', "Cookie: <redacted>"),
         ],
     )
     def test_credentials_are_replaced(self, text, shown):
-        assert safe_label(text) == shown
-        assert safe_label(shown) == shown
+        once = safe_label(text)
+        assert once == shown
+        assert safe_label(once) == once
 
     def test_a_second_pass_changes_nothing(self):
         parts = (
@@ -521,6 +546,9 @@ class TestLabels:
             "sid=a",
             "//cdn.example/a?b",
             "x-api-key",
+            "'",
+            "dXNlcjpwYXNz.",
+            "basic-",
             '"',
         )
         for combo in itertools.product(parts, repeat=3):

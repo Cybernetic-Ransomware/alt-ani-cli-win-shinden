@@ -136,6 +136,9 @@ class TestParseDiagnosticsLog:
             ("authorization=Bearer AuthC5g", "AuthC5g"),
             ("//cdn.example/PathC5g?BareC5g#FragC5g", "C5g"),
             ("cdn.example/video?BareC5g", "BareC5g"),
+            ("Basic dXNlcjpwYXNz.", "dXNlcjpwYXNz"),
+            ('auth="Bearer abc123"', "abc123"),
+            ('password="Open SecretC5g" część 2', "SecretC5g"),
         ],
     )
     def test_a_session_file_and_its_replay_case_hold_no_secret(self, tmp_path, label, secret):

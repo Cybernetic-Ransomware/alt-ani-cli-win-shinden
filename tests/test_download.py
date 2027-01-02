@@ -19,6 +19,8 @@ from offline.servers import (
 from yt_dlp.utils import DownloadError
 
 from alt_ani_cli.content import EXCEPTIONS_PL, error_text
+from alt_ani_cli.event_renderer import ConsoleEvents
+from alt_ani_cli.ui import progress
 from alt_ani_core import download
 from alt_ani_core.cancel import CancelToken
 from alt_ani_core.config import USER_AGENT, YTDLP_SOCKET_TIMEOUT_SEC
@@ -896,3 +898,140 @@ class TestCliRendersDownloadErrorsInPolish:
     @pytest.mark.parametrize("key", ["failed", "replace_failed", "staging_locked", "staging_mismatch"])
     def test_polish_text_differs_from_the_engine_text(self, key):
         assert EXCEPTIONS_PL["download"][key] != download.text(f"download.{key}", path="{path}")
+
+
+class _Tee(RecordingSink):
+    def __init__(self) -> None:
+        super().__init__()
+        self._console = ConsoleEvents()
+
+    def emit(self, event) -> None:
+        super().emit(event)
+        self._console.emit(event)
+
+
+@pytest.mark.unit
+class TestCredentialInTheTitle:
+    """The file keeps its name, which has lost the ``=`` that marks a secret; messages must not repeat it."""
+
+    _TITLE = "Show token=TitleC5g"
+    _STEM = "Show tokenTitleC5g - ep1"
+
+    @pytest.fixture
+    def shown(self, monkeypatch, capsys):
+        monkeypatch.setenv("COLUMNS", "1000")
+        for name in ("_console", "_err_console"):
+            monkeypatch.setattr(progress, name, None)
+        return lambda: " ".join("".join(capsys.readouterr()).split())
+
+    def _download(self, dest, title=_TITLE, **kwargs):
+        sink = _Tee()
+        try:
+            return download.run(_hls(), _EP, replace(_SERIES, title=title), dest, events=sink, **kwargs), sink
+        except DownloadTargetError as exc:
+            progress.error(error_text(exc))
+            return exc, sink
+
+    def _seed(self, dest, name=f"{_STEM}.mp4"):
+        path = dest / name
+        path.write_bytes(b"old")
+        return path
+
+    @pytest.mark.parametrize(
+        ("title", "secret", "stem", "label"),
+        [
+            (_TITLE, "TitleC5g", _STEM, "Show token=<redacted>"),
+            (
+                "Show https://cdn.example/v.mp4?sig=UrlC5g",
+                "UrlC5g",
+                "Show httpscdnexamplevmp4sigUrlC5g - ep1",
+                "Show <redacted>",
+            ),
+            ("Show Basic dXNlcjpwYXNz", "dXNlcjpwYXNz", "Show Basic dXNlcjpwYXNz - ep1", "Show Basic <redacted>"),
+        ],
+        ids=["pair", "signed-url", "basic"],
+    )
+    def test_saved_file(self, fake_ydl, tmp_path, shown, title, secret, stem, label):
+        fake_ydl.payload = b"video bytes"
+
+        done, sink = self._download(tmp_path, title)
+
+        assert done is True
+        assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == {f"{stem}.mp4": b"video bytes"}
+        assert sink.events == [
+            DownloadStarted(title=label, episode_label="1", directory=str(tmp_path)),
+            DownloadSaved(path=str(tmp_path / "<redacted> - ep1.mp4")),
+        ]
+        text = shown()
+        assert secret not in text
+        assert f"Pobieranie: {label} ep1" in text and "Zapisano: " in text and "<redacted> - ep1.mp4" in text
+
+    def test_ordinary_title_keeps_its_path(self, fake_ydl, tmp_path, shown):
+        fake_ydl.payload = b"video bytes"
+        _done, sink = self._download(tmp_path, "Łowcy & Smoki: część 2?")
+        (path,) = tmp_path.iterdir()
+        assert path.name == "Łowcy  Smoki część 2 - ep1.mp4"
+        assert sink.events[-1] == DownloadSaved(path=str(path))
+
+    def test_legacy_part(self, fake_ydl, tmp_path, shown):
+        fake_ydl.payload = b"video bytes"
+        self._seed(tmp_path, f"{self._STEM}.mp4.part")
+
+        _done, sink = self._download(tmp_path)
+
+        assert (tmp_path / f"{self._STEM}.mp4.part.legacy-ffmpeg").read_bytes() == b"old"
+        assert (tmp_path / f"{self._STEM}.mp4").read_bytes() == b"video bytes"
+        assert sink.of(LegacyPartMoved) == [LegacyPartMoved(path=str(tmp_path / "<redacted> - ep1.mp4.part.legacy-ffmpeg"))]
+        text = shown()
+        assert "C5g" not in text and "<redacted> - ep1.mp4.part.legacy-ffmpeg" in text
+
+    def test_replaced_file(self, fake_ydl, tmp_path, shown):
+        fake_ydl.payload = b"video bytes"
+        final = self._seed(tmp_path)
+        asked = []
+
+        _done, sink = self._download(tmp_path, confirm_overwrite=lambda path: asked.append(path) or True)
+
+        assert asked == [final] and isinstance(asked[0], Path)
+        assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == {final.name: b"video bytes"}
+        assert sink.events[-1] == DownloadSaved(path=str(tmp_path / "<redacted> - ep1.mp4"))
+        assert "C5g" not in shown()
+
+    def _assert_safe_error(self, exc, code, shown_path, sink, text):
+        assert isinstance(exc, DownloadTargetError)
+        assert (exc.code, dict(exc.params)) == (code, {"path": shown_path})
+        assert shown_path in str(exc)
+        assert EXCEPTIONS_PL["download"][code.split(".")[1]].format(path=shown_path) in text
+        assert "C5g" not in text + str(exc) + repr(sink.events)
+        assert sink.of(DownloadStarted) and not sink.of(DownloadSaved)
+
+    def test_replace_failure(self, fake_ydl, tmp_path, shown):
+        fake_ydl.payload = b"video bytes"
+        final = self._seed(tmp_path)
+        with patch("alt_ani_core.download.os.replace", side_effect=PermissionError("locked")):
+            exc, sink = self._download(tmp_path, confirm_overwrite=lambda _path: True)
+        self._assert_safe_error(exc, "download.replace_failed", str(tmp_path / "<redacted> - ep1.mp4"), sink, shown())
+        assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == {final.name: b"old"}
+
+    def test_locked_leftover(self, fake_ydl, tmp_path, shown):
+        final = self._seed(tmp_path)
+        locked = tmp_path / f"{self._STEM}.redownload.mp4.part"
+        locked.mkdir()
+        exc, sink = self._download(tmp_path, confirm_overwrite=lambda _path: True)
+        expected = str(tmp_path / "<redacted> - ep1.redownload.mp4.part")
+        self._assert_safe_error(exc, "download.staging_locked", expected, sink, shown())
+        assert final.read_bytes() == b"old" and locked.exists()
+
+    def test_unexpected_file_name_is_hidden_whole(self, fake_ydl, tmp_path, shown):
+        odd = self._seed(tmp_path, "x tokenTitleC5g.mp4")
+        with patch.object(fake_ydl, "prepare_filename", lambda _self, _info: str(odd)):
+            exc, sink = self._download(tmp_path, confirm_overwrite=lambda _path: True)
+        self._assert_safe_error(exc, "download.staging_mismatch", str(tmp_path / "<redacted>"), sink, shown())
+        assert odd.read_bytes() == b"old"
+
+    def test_staging_mismatch(self, fake_ydl, tmp_path, shown):
+        final = self._seed(tmp_path)
+        with patch.object(fake_ydl, "prepare_filename", lambda _self, _info: str(final)):
+            exc, sink = self._download(tmp_path, confirm_overwrite=lambda _path: True)
+        self._assert_safe_error(exc, "download.staging_mismatch", str(tmp_path / "<redacted> - ep1.mp4"), sink, shown())
+        assert final.read_bytes() == b"old"

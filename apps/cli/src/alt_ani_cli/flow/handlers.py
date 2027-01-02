@@ -662,7 +662,8 @@ def handle_run_action(state: FlowState) -> ScreenResult:
     args = state.options
     history = state.engine.history
     variant = resolved.stream.select(state.quality or "best")
-    title = playback.episode_title(state.ref.title, ep.number)
+    ref = state.ref
+    title = playback.episode_title(ref.title, ep.number)
 
     completed = False
     if args.download or state.episode_action == "download":
@@ -672,8 +673,9 @@ def handle_run_action(state: FlowState) -> ScreenResult:
         def confirm_overwrite(path: Path) -> bool:
             if state.overwrite_existing_batch:
                 return True
-            choice = menus.select_existing_download_action(str(path), has_remaining=_has_remaining_targets(state))
-            existing.update(choice=choice, path=path)
+            shown = download.shown_path(path, ref, ep)
+            choice = menus.select_existing_download_action(shown, has_remaining=_has_remaining_targets(state))
+            existing.update(choice=choice, shown=shown)
             if choice == "overwrite_remaining":
                 state.overwrite_existing_batch = True
             return choice in ("overwrite", "overwrite_remaining")
@@ -707,7 +709,7 @@ def handle_run_action(state: FlowState) -> ScreenResult:
         if downloaded:
             diagnostics.download_result(host, ok=True, exc=None)
         else:
-            progress.info(CONTENT["download"]["kept_existing"].format(path=existing["path"]))
+            progress.info(CONTENT["download"]["kept_existing"].format(path=existing["shown"]))
         history.record_download(state.ref, ep.number)
         state.downloaded_eps.add(ep.number)
     elif args.debug or state.episode_action == "debug":

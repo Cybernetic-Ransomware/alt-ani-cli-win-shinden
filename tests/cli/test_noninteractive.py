@@ -1016,6 +1016,13 @@ class TestNoninteractiveXhrStop:
         )
         assert (case.online_id, case.episode_path, case.http_status_before) == ("11", "/episode/1-fate/view/101", 404)
 
+    def test_a_quoted_password_in_a_player_name_is_hidden_whole(self, marked_site, run_main, rich_output):
+        marked_site.episode(_EP1, [replace(_PLAYER_A, player='password="Open SecretC5g" część 2')], token=None)
+        marked_site.xhr(FakeResponse("", 404))
+        run_main(["--url", SERIES_URL])
+        shown = rich_output()
+        assert "SecretC5g" not in shown and "Player 'password=<redacted> część 2' (ep 1)" in shown
+
     @pytest.mark.parametrize(
         ("flags", "result", "expected"),
         [
