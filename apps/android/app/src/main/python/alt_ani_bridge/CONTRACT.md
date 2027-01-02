@@ -14,6 +14,10 @@ Decisions and reasons: [ADR-0006](../../../../../../../docs/adr/0006-mobile-clie
   dropped first, each for `limits.early_cancel_ttl_ms`): the next call with that `op_id` ends `cancelled` before its
   handler runs and spends it. This covers a cancel that overtakes its own call; an `op_id` once passed to `cancel` is
   not reused by the client. Since 2.1 (`capabilities.cancel_before_start`).
+- Two kinds of ids are returned exactly as the client sent them, whatever they hold: `op_id` in the envelope of events
+  and each `item_id` in the `results` and `not_attempted` of a batch. Use random values for `op_id` and only ids issued
+  by the bridge for `item_id`; never put a URL, token or title in them, and leave them out of logs and bug reports.
+  Error `message` and `params` do not repeat `op_id`, and hold an `item_id` only in its own format.
 - A mutation is stopped by `cancel(op_id)`, a closed handle or a closed session only before its write; once written
   it reports its own outcome. A read whose episode session closes before the reply gets `session_closed`.
 - A `session_id` passed with a series and an episode (`playback_prepare`, `watch_open_in_browser`,

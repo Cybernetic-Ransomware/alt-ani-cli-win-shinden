@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from alt_ani_cli.ui import progress
 from alt_ani_core import diagnostics
 from alt_ani_core.errors import AntiBotError, NoStreamError, ShindenXhrError
 from alt_ani_core.models import ExtractionFailure
@@ -20,11 +21,13 @@ if str(_REPO_ROOT) not in sys.path:
 from tools.replay_failed_resolvers import (  # noqa: E402
     LogParseError,
     ReplayCase,
+    ReplayOutcome,
     Verdict,
     _NowSnapshot,
     classify_outcome,
     main,
     parse_diagnostics_log,
+    render_case,
     replay_case,
 )
 
@@ -475,6 +478,68 @@ class TestParseDiagnosticsLog:
 
         assert cases[0].episode_title == "A Title With Spaces"
         assert cases[0].player_name == "Multi Word Player"
+
+
+_MARKED_NAMES = (
+    "Fate https://cdn.example/v.mp4?sig=UrlC5h",
+    "Ep Authorization: Bearer AuthC5h",
+    "Cookie: sid=CookieC5h",
+)
+_MARKERS = ("UrlC5h", "AuthC5h", "CookieC5h")
+_FAILURE = {"host": "host.example", "ok": False, "exc": "NoStreamError", "elapsed": "0.100"}
+
+
+@pytest.mark.unit
+class TestRenderedCase:
+    @pytest.fixture
+    def rendered(self, monkeypatch, capsys):
+        monkeypatch.setenv("COLUMNS", "1000")
+        for name in ("_console", "_err_console"):
+            monkeypatch.setattr(progress, name, None)
+
+        def _render(log: Path) -> tuple[ReplayCase, str]:
+            (case,), skipped = parse_diagnostics_log(log)
+            assert skipped == 0
+            render_case(ReplayOutcome(case=case, verdict=Verdict.SAME_FAILURE, now_ok=False, now_exc=None, now_host=None))
+            return case, "".join(capsys.readouterr())
+
+        return _render
+
+    def _session(self, directory: Path, names: tuple[str, str, str]) -> Path:
+        log = diagnostics.configure(directory)
+        diagnostics.series_selected("1", names[0])
+        diagnostics.episode_selected(1.0, names[1], _EP_PATH)
+        diagnostics.player_selected("42", names[2], None)
+        diagnostics.resolve_result("host.example", False, "NoStreamError", 0.1)
+        return log
+
+    def test_a_new_session_shows_no_credential(self, tmp_path, rendered, leaked_markers):
+        log = self._session(tmp_path, _MARKED_NAMES)
+        case, shown = rendered(log)
+        assert "Fate <redacted> — ep 1.0 Ep Authorization: <redacted> — player=Cookie: <redacted> online_id=42" in shown
+        assert leaked_markers(log.read_text(encoding="utf-8"), case, shown, extra=_MARKERS) == []
+
+    def test_ordinary_names_are_shown_exactly(self, tmp_path, rendered):
+        _case, shown = rendered(self._session(tmp_path, ("Łowcy & Smoki", "Kto wie?", "CDA")))
+        assert "Łowcy & Smoki — ep 1.0 Kto wie? — player=CDA online_id=42" in shown
+
+    def test_a_log_from_before_the_redaction_is_still_read(self, tmp_path):
+        """Its names may hold secrets, see README; only the reading is checked here."""
+        series, title, player = _MARKED_NAMES
+        log = tmp_path / "session.log"
+        lines = [
+            _line("series_selected", id="1", title=series),
+            _line("episode_selected", number=1.0, title=title, path=_EP_PATH),
+            _line("player_selected", online_id="42", player=player),
+            _line("resolve_result", **_FAILURE),
+        ]
+        log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        before = log.read_bytes()
+
+        (case,), skipped = parse_diagnostics_log(log)
+
+        assert (skipped, case.episode_path, case.online_id, case.host_before) == (0, _EP_PATH, "42", "host.example")
+        assert log.read_bytes() == before
 
 
 @pytest.mark.unit

@@ -1237,6 +1237,16 @@ class TestLeakedMarkers:
     def test_a_single_marker_is_found(self, marker, leaked_markers):
         assert leaked_markers(RuntimeError(f"before/{marker}?after")) == [marker.lower()]
 
+    def test_an_extra_marker_is_found_in_a_hidden_file_error(self, leaked_markers):
+        with pytest.raises(ValueError) as exc_info:
+            try:
+                raise PermissionError(13, "denied", "safe.part", None, "NewC5h.part.bak")
+            except PermissionError:
+                raise ValueError("safe") from None
+        assert leaked_markers(exc_info.value) == []
+        assert leaked_markers(exc_info.value, extra=("NewC5h", "OtherC5h")) == ["newc5h"]
+        assert leaked_markers("session_c5h.log", "/src/project-C5h/", extra=("NewC5h", "OtherC5h")) == []
+
     def test_ytdlp_error_is_found_in_a_suppressed_context(self, leaked_markers):
         with pytest.raises(ValueError) as exc_info:
             try:

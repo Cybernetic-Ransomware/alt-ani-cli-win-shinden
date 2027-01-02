@@ -4,10 +4,15 @@ import json
 import subprocess
 import sys
 import threading
+from unittest.mock import patch
 
 import pytest
 
-from .conftest import SERIES, V2Client, ep, make_v2
+from alt_ani_core import diagnostics
+from alt_ani_core.errors import NoStreamError
+from alt_ani_core.services import episode_session
+
+from .conftest import EPISODE_URL, SERIES, V2Client, ep, make_v2
 
 
 def changed(events, type_: str) -> list[dict]:
@@ -117,6 +122,21 @@ class TestSignals:
         v2.data("network_set", kind="cellular", op_id="net-1")
         events, _ = v2.drain(head)
         assert changed(events, "network.changed")[0]["op_id"] == "net-1"
+
+    def test_a_failed_source_repeats_the_op_id_only_in_the_envelope(self, v2, tmp_path):
+        log = diagnostics.configure(tmp_path / "diagnostics")
+        opened = v2.data("open_episode", episode=ep(1, EPISODE_URL))
+        head = v2.head()
+        with patch.object(episode_session.extract, "resolve", side_effect=NoStreamError("no stream")):
+            error = v2.error(
+                "resolve", session_id=opened["session_id"], online_id=opened["sources"][0]["online_id"], op_id="resolve-c5h"
+            )
+        events, _ = v2.drain(head)
+        (failed,) = changed(events, "engine.source_failed")
+        assert failed["op_id"] == "resolve-c5h"
+        recorded = log.read_text(encoding="utf-8")
+        assert "event=resolve_result" in recorded
+        assert "resolve-c5h" not in json.dumps([failed["data"], error]) + recorded
 
 
 class TestResyncProcedure:
