@@ -466,6 +466,7 @@ class TestRealYtdlpLeaksNothing:
         assert segments[:2] == ["/seg0.ts", "/seg0.ts"] and len(segments) == 7
         assert result.media.read_bytes() == whole
         assert SECRET not in repr(sink.events)
+        assert sink.of(DownloadLog) == []
 
     @pytest.mark.parametrize("failing_get", [1, 2], ids=["probe", "media"])
     def test_final_http_error(self, work, capfd, leaked_markers, failing_get):
