@@ -481,12 +481,13 @@ class TestResumeAcrossRestarts:
 
 @pytest.mark.unit
 class TestNoSecretsPersisted:
-    def test_urls_tokens_and_etags_never_reach_the_database_or_events(self, tmp_path):
+    # yt-dlp repeats the last path segment alone, without the rest of the URL
+    @pytest.mark.parametrize("tail", [f"/v.mp4?t={SECRET}", f"/{SECRET}"], ids=["query", "path"])
+    def test_urls_tokens_and_etags_never_reach_the_database_or_events(self, tmp_path, tail):
         sink = RecordingSink()
-        # yt-dlp repeats the last path segment alone, without the rest of the URL
-        server = ServerState(resources={f"/{SECRET}": Resource(random_body(200_000), f'"{SECRET}"')})
+        server = ServerState(resources={tail.split("?", 1)[0]: Resource(random_body(200_000), f'"{SECRET}"')})
         with serve(server) as url:
-            sources = FakeSources([player("1")], {"1": lambda _fresh: progressive(f"{url}/{SECRET}")})
+            sources = FakeSources([player("1")], {"1": lambda _fresh: progressive(f"{url}{tail}")})
             queue, state, _ = make_queue(tmp_path, sources, events=sink)
             (job,) = queue.enqueue(SERIES, [episode(1)], DownloadCriteria()).added
             queue.start()
@@ -494,6 +495,7 @@ class TestNoSecretsPersisted:
                 wait_for(lambda: _job_state(state, job.id) is JobState.COMPLETED)
             finally:
                 queue.close()
+        assert {path for _, path, _ in server.requests} == {tail}
         for path in tmp_path.glob("history.db*"):
             assert SECRET.encode() not in path.read_bytes()
         assert sink.of(JobProgress)
