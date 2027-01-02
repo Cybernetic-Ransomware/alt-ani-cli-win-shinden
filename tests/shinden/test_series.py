@@ -102,9 +102,11 @@ class TestParseSeriesUrl:
     def test_without_suffix(self):
         assert parse_series_url("https://shinden.pl/series/65137-fate-strange-fake").id == "65137"
 
-    def test_invalid_raises_parse_error(self):
-        with pytest.raises(ParseError):
-            parse_series_url("https://shinden.pl/manga/57765-sousou-no-frieren")
+    def test_invalid_raises_parse_error_without_the_input(self, leaked_markers):
+        url = "https://shinden.pl/manga/57765-PathC5b?sig=NamedC5b&BareC5b#FragC5b"
+        with pytest.raises(ParseError, match="Cannot extract series ID") as caught:
+            parse_series_url(url)
+        assert leaked_markers(caught.value, caught.value.params) == []
 
 
 @pytest.mark.unit

@@ -204,7 +204,7 @@ class Engine:
         """The provider owning the URL; one no provider owns is refused before any request."""
         found = next((p for p in self._providers if p.owns(url)), None)
         if found is None:
-            raise ParseError(EXCEPTIONS[kind]["parse_error"].format(url=repr(url)))
+            raise ParseError(EXCEPTIONS[kind]["parse_error"])
         return found
 
     @contextmanager

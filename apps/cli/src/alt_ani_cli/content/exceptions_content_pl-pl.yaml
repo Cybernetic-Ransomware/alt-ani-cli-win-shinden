@@ -15,13 +15,13 @@ api:
   unexpected_iframe_src: "src iframe nie jest adresem http(s) dla online_id={online_id}"
 
 series:
-  parse_error: "Nie można wyodrębnić ID serii z URL: {url}"
+  parse_error: "Nie można wyodrębnić ID serii z podanego URL"
   age_gate: |-
     Shinden wymaga potwierdzenia wieku (18+) dla tej serii.
     Zaloguj się na shinden.pl w przeglądarce i potwierdź wiek, a następnie skopiuj ciasteczka sesji do pliku cookies lub użyj --url z zalogowaną sesją.
 
 episode:
-  parse_error: "Żaden obsługiwany serwis nie rozpoznaje adresu odcinka: {url}"
+  parse_error: "Żaden obsługiwany serwis nie rozpoznaje podanego adresu odcinka"
 
 shinden:
   parser_drift: "Struktura strony shinden się zmieniła ({page}): {detail}. Parser wymaga aktualizacji."

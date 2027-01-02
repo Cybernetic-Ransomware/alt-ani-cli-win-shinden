@@ -2,17 +2,21 @@
 
 import json
 import sqlite3
+from dataclasses import replace
 
 import pytest
 
 from alt_ani_cli import legacy_history, paths
+from alt_ani_cli import main as cli_main
 from alt_ani_cli.content import error_text
+from alt_ani_cli.ui import progress
 from alt_ani_core.config import DEFAULT_ANTIBOT_DELAY_SEC
 from alt_ani_core.errors import (
     AccessBlockedError,
     DownloadFailedError,
     DownloadTargetError,
     FilterMismatchError,
+    ParseError,
     PlayerNotFoundError,
     ShindenError,
 )
@@ -29,8 +33,8 @@ from alt_ani_core.state import (
     OpenedVia,
     StorageLocator,
 )
-from alt_ani_core.testing import FakeResponse
-from alt_ani_core.transport.api import HttpStatusError, NetworkError
+from alt_ani_core.testing import FakeResponse, make_stream
+from alt_ani_core.transport.api import DecodeError, HttpStatusError, NetworkError, TransportTimeout
 
 from .support import REF, SERIES_URL, episode, player
 
@@ -58,12 +62,12 @@ class TestHTTPStatusErrorHandler:
         assert "503" in console.of("error")[-1]
         assert console.of("warn") == []
 
-    def test_404_prints_url_and_exits_1(self, run_main, console):
+    def test_404_prints_host_and_exits_1(self, run_main, console):
         url = "https://shinden.pl/series/99-missing"
         result = run_main(["--url", url], run=_raises(_http_error(404, url)))
 
         assert result.code == 1
-        assert console.of("error") == [f"Błąd HTTP 404 — {url}"]
+        assert console.of("error") == ["Błąd HTTP 404 — shinden.pl"]
 
     def test_403_shinden_no_flaresolverr_shows_cloudflare_hint(self, run_main, console):
         result = run_main(_ARGV, run=_raises(_http_error(403)))
@@ -79,8 +83,7 @@ class TestHTTPStatusErrorHandler:
 
         assert result.code == 1
         (hint,) = console.of("warn")
-        assert "localhost:8191" in hint
-        assert "niedostępny" in hint
+        assert hint.startswith("FlareSolverr skonfigurowany (localhost), ale niedostępny")
 
     def test_403_elsewhere_gets_no_cloudflare_hint(self, run_main, console):
         result = run_main(_ARGV, run=_raises(_http_error(403, "https://cdn.example/video.mp4")))
@@ -92,7 +95,7 @@ class TestHTTPStatusErrorHandler:
         result = run_main(_ARGV, run=_raises(HttpStatusError(500)))
 
         assert result.code == 1
-        assert "500" in console.of("error")[-1]
+        assert console.of("error") == ["Błąd HTTP 500 — unknown-host"]
 
     def test_real_403_on_the_episode_list_is_reported_end_to_end(self, run_main, console, transport):
         transport.route(f"{SERIES_URL}/episodes", FakeResponse("blocked", 403))
@@ -100,7 +103,7 @@ class TestHTTPStatusErrorHandler:
         result = run_main(_ARGV)
 
         assert result.code == 1
-        assert console.of("error") == [f"Błąd HTTP 403 — {SERIES_URL}/episodes"]
+        assert console.of("error") == ["Błąd HTTP 403 — shinden.pl"]
         assert "Cloudflare" in console.of("warn")[-1]
         assert result.engine.closed
         assert all(session.closed for session in transport.sessions)
@@ -138,31 +141,148 @@ class TestDownloadErrorHandlers:
         assert error.startswith("Nie udało się zastąpić pliku Fate - 01.mp4")
 
 
+_URL_TAIL = "PathC5b?sig=NamedC5b&BareC5b#FragC5b"
+_TAIL_MARKERS = ["barec5b", "fragc5b", "namedc5b", "pathc5b"]
+
+
 @pytest.mark.unit
-class TestHTTPErrorUrlRedaction:
-    def test_signed_query_value_not_shown(self, run_main, console):
-        result = run_main(_ARGV, run=_raises(_http_error(403, "https://example.test/path?token=SECRET")))
+class TestHTTPErrorHidesUrls:
+    def test_request_url_is_reduced_to_its_host(self, run_main, console, leaked_markers):
+        url = f"https://UserC5b:PassC5b@example.test:8443/{_URL_TAIL}"
+        result = run_main(_ARGV, run=_raises(_http_error(403, url)))
 
         assert result.code == 1
-        assert "SECRET" not in console.text
-        assert "example.test/path" in console.text
-        assert "token=<redacted>" in console.text
+        assert leaked_markers(url) == sorted([*_TAIL_MARKERS, "passc5b", "userc5b"])
+        assert leaked_markers(console.text) == []
+        assert console.of("error") == ["Błąd HTTP 403 — example.test"]
+        assert console.of("warn") == []
 
-    def test_shinden_detection_still_uses_full_url(self, run_main, console):
-        result = run_main(_ARGV, run=_raises(_http_error(403, "https://shinden.pl/episode/1/view?sig=SECRET")))
-
-        assert result.code == 1
-        assert "Cloudflare" in console.text
-        assert "SECRET" not in console.text
-
-    def test_flaresolverr_url_credentials_are_redacted(self, run_main, console):
-        env = {paths.ENV_FLARESOLVERR_URL: "http://localhost:8191/?token=SOLVERSECRET"}
-
-        result = run_main(_ARGV, env=env, run=_raises(_http_error(403)))
+    def test_shinden_detection_still_uses_the_full_url(self, run_main, console, leaked_markers):
+        result = run_main(_ARGV, run=_raises(_http_error(403, f"https://shinden.pl/{_URL_TAIL}")))
 
         assert result.code == 1
-        assert "localhost:8191" in console.text
-        assert "SOLVERSECRET" not in console.text
+        assert console.of("error") == ["Błąd HTTP 403 — shinden.pl"]
+        assert "Cloudflare" in console.of("warn")[-1]
+        assert leaked_markers(console.text) == []
+
+    @pytest.mark.parametrize(
+        ("solver", "shown"),
+        [
+            ("http://UserC5b:PassC5b@Solver.Example:8191/PathC5b?sig=NamedC5b&BareC5b#FragC5b", "solver.example"),
+            ("http://[::1/PathC5b", "unknown-host"),
+        ],
+    )
+    def test_configured_solver_is_reduced_to_its_host(self, run_main, console, leaked_markers, solver, shown):
+        result = run_main(_ARGV, env={paths.ENV_FLARESOLVERR_URL: solver}, run=_raises(_http_error(403)))
+
+        assert result.code == 1
+        assert leaked_markers(solver) != []
+        assert leaked_markers(console.text) == []
+        (hint,) = console.of("warn")
+        assert hint.startswith(f"FlareSolverr skonfigurowany ({shown}), ale niedostępny")
+        assert "8191" not in hint
+
+
+@pytest.mark.unit
+class TestRefusedSeriesUrl:
+    _SERIES = "Cannot extract series ID from the given URL"
+    _URLS = pytest.mark.parametrize(
+        "url",
+        [
+            f"https://UserC5b:PassC5b@evil.example:8443/{_URL_TAIL}",
+            "https://[::1/PathC5b",
+            "https://shinden.pl:PathC5b/series/1-fate",
+            "/series/PathC5b",
+            "sig=NamedC5b",
+            "https://shinden.pl/episode/12-PathC5b/view/1?sig=NamedC5b&BareC5b#FragC5b",
+        ],
+        ids=["foreign", "ipv6", "port", "relative", "named", "episode"],
+    )
+
+    @_URLS
+    def test_url_is_refused_without_being_repeated(self, url, run_main, console, transport, diag_log, leaked_markers):
+        result = run_main(["--url", url])
+
+        assert result.code == 1
+        assert console.of("error") == [self._SERIES]
+        assert leaked_markers(url) != []
+        assert leaked_markers(console.text, diag_log()) == []
+        assert "exc=ParseError" in diag_log()
+        assert transport.requests == transport.sessions == []
+        assert result.engine.closed
+
+    @_URLS
+    def test_error_object_carries_no_input(self, url, make_engine, leaked_markers):
+        with pytest.raises(ParseError) as caught:
+            make_engine().series_from_url(url)
+
+        exc = caught.value
+        assert str(exc) == self._SERIES
+        assert exc.__cause__ is exc.__context__ is None
+        assert leaked_markers(exc, exc.params) == []
+
+    def test_episode_routing_has_its_own_message(self, make_engine, transport, leaked_markers):
+        url = f"https://evil.example/episode/{_URL_TAIL}"
+        with pytest.raises(ParseError) as caught:
+            make_engine().open_episode(replace(episode(1), url=url))
+
+        exc = caught.value
+        assert str(exc) == "No provider handles the given episode URL"
+        assert leaked_markers(exc, exc.params) == []
+        assert transport.sessions == []
+
+
+@pytest.mark.unit
+class TestProcessStreams:
+    """The real Rich consoles on the real stdout/stderr, not the ``console`` double."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_consoles(self, monkeypatch):
+        monkeypatch.setattr(progress, "_console", None)
+        monkeypatch.setattr(progress, "_err_console", None)
+        monkeypatch.setenv("COLUMNS", "200")
+
+    @pytest.fixture
+    def main_streams(self, transport, clean_env, monkeypatch, capsys):
+        def _run(argv: list[str]) -> tuple[object, str, str]:
+            monkeypatch.setenv(paths.ENV_ANTIBOT_DELAY, "0")
+            monkeypatch.setattr(cli_main, "CurlTransport", lambda: transport)
+            monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
+            code = None
+            try:
+                cli_main.main(argv)
+            except SystemExit as exc:
+                code = exc.code
+            return code, *capsys.readouterr()
+
+        return _run
+
+    def test_refused_url(self, main_streams, leaked_markers):
+        code, out, err = main_streams(["--url", f"https://evil.example/{_URL_TAIL}"])
+
+        assert code == 1
+        assert leaked_markers(out, err) == []
+        assert err.strip() == "ERR Cannot extract series ID from the given URL"
+
+    def test_debug_run(self, main_streams, site, actions, diag_log, cli_paths, leaked_markers):
+        embed = f"https://playera.example/{_URL_TAIL}"
+        url = f"https://cdn.example/{_URL_TAIL}"
+        site.series([episode(1)])
+        site.episode(episode(1), [player("11", "PlayerA")])
+        site.embed("11", embed)
+        actions.extract.return_value = make_stream(url, headers={"X-Foreign": "AuthC5b"}, qualities={"720p": url})
+
+        code, out, err = main_streams([*_ARGV, "--debug"])
+
+        assert code is None
+        assert actions.extract.call_args.args[0] == embed
+        assert leaked_markers(embed, url, "AuthC5b") == sorted([*_TAIL_MARKERS, "authc5b"])
+        assert leaked_markers(out, err, diag_log()) == []
+        for shown in ("Embed host: playera.example", "Stream host: cdn.example", "Quality: 720p", "X-Foreign"):
+            assert shown in out
+        actions.play.assert_not_called()
+        actions.download.assert_not_called()
+        assert SqliteHistory(cli_paths.history_db).watch_entries() == []
 
 
 @pytest.mark.unit
@@ -183,16 +303,31 @@ class TestOtherErrorHandlers:
         assert "outcome=input_closed" in diag_log()
         assert result.engine.closed
 
-    def test_network_error_is_rendered_redacted(self, run_main, console, diag_log):
-        exc = NetworkError("connection reset: https://shinden.pl/x?auth=SECRET")
+    @pytest.mark.parametrize(
+        ("error", "reason"),
+        [
+            (NetworkError, "nie udało się połączyć z serwerem"),
+            (TransportTimeout, "przekroczono limit czasu"),
+            (DecodeError, "odpowiedź jest nieczytelna"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("url", "suffix"),
+        [(None, ""), ("https://[::1/PathC5b", ""), (f"https://cdn.example/{_URL_TAIL}", " — cdn.example")],
+        ids=["no-url", "malformed-url", "url"],
+    )
+    def test_transport_error_names_its_kind_but_not_its_text(
+        self, error, reason, url, suffix, run_main, console, diag_log, leaked_markers
+    ):
+        exc = error("FreeC5b: https://shinden.pl/PathC5b?auth=NamedC5b", url=url)
 
         result = run_main(_ARGV, run=_raises(exc))
 
         assert result.code == 1
-        (error,) = console.of("error")
-        assert error.startswith("Błąd sieci: connection reset")
-        assert "SECRET" not in error
-        assert "exc=NetworkError" in diag_log()
+        assert console.of("error") == [f"Błąd sieci: {reason}{suffix}"]
+        assert leaked_markers(console.text, diag_log()) == []
+        assert exc.url == url
+        assert f"exc={error.__name__}" in diag_log()
 
     def test_player_not_found_shows_the_install_hint_verbatim(self, run_main, console):
         result = run_main(_ARGV, run=_raises(PlayerNotFoundError("mpv / mpv.net nie znaleziony.")))

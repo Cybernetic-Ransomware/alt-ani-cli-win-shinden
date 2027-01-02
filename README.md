@@ -108,7 +108,7 @@ Run without arguments for an interactive wizard (search → select series → pi
 | `-v`, `--vlc` | Use VLC instead of mpv |
 | `--no-detach` | Run player in foreground (blocks terminal) and show its messages; does not write a log file |
 | `--mpv-log` | Write mpv's log to a file (mpv only, off by default, no abbreviations); see [mpv log and privacy](#mpv-log-and-privacy) |
-| `--debug` | Print stream URLs, do not launch player |
+| `--debug` | Print stream diagnostics (hosts, quality, protocol, container, header names), do not launch player; full URLs and header values are never shown |
 | `--player-name NAME` | Filter by player name (`CDA`, `Mp4upload`, …) |
 | `--lang {pl,jp,en}` | Filter by audio language |
 | `--subs {pl,en,none}` | Filter by subtitle language |

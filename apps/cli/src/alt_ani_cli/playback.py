@@ -1,5 +1,7 @@
 """Desktop playback reporting: what counts as started, failed or confirmed is a property of mpv/VLC, not of the engine."""
 
+import re
+
 from alt_ani_cli.args import CliOptions
 from alt_ani_cli.content import CONTENT
 from alt_ani_cli.player import mpv, vlc, writes_mpv_log
@@ -7,9 +9,12 @@ from alt_ani_cli.player.runner import PlayResult
 from alt_ani_cli.ui import progress
 from alt_ani_core import diagnostics
 from alt_ani_core.models import EmbedURL, Stream, StreamVariant
-from alt_ani_core.redaction import redact_headers, redact_text
+from alt_ani_core.redaction import display_host
 
 _PROG = CONTENT["progress"]
+
+# a damaged name may have swallowed a value, e.g. "Cookie: sid=1"
+_DAMAGED_NAME_RE = re.compile(r"[\s:=]")
 
 # rc == 0 this fast rarely means real playback — mpv.net forwards the URL to an
 # already-running window over IPC and exits instantly regardless of what happened next.
@@ -61,7 +66,12 @@ def report_playback(result: PlayResult, options: CliOptions, title: str) -> None
     )
 
 
+def _header_names(variant: StreamVariant) -> list[str]:
+    return [name for name in variant.headers if name and name.isprintable() and not _DAMAGED_NAME_RE.search(name)]
+
+
 def print_debug(stream: Stream, chosen: StreamVariant, embed: EmbedURL) -> None:
+    """Hosts and header names only: URLs and header values can carry tokens."""
     from rich.table import Table
     from rich.text import Text
 
@@ -69,21 +79,23 @@ def print_debug(stream: Stream, chosen: StreamVariant, embed: EmbedURL) -> None:
         return Text.assemble((label, "bold"), " ", value)
 
     con = progress._get()
-    con.print(Text.assemble("\n", field("Embed URL:", redact_text(embed.url))))
-    con.print(field("Direct URL:", redact_text(chosen.url)))
+    con.print(Text.assemble("\n", field("Embed host:", display_host(embed.url))))
+    con.print(field("Stream host:", display_host(chosen.url)))
+    if chosen.label:
+        con.print(field("Quality:", chosen.label))
     con.print(field("Protocol:", chosen.protocol.value))
     con.print(field("Ext:", chosen.container or "m3u8"))
 
-    if chosen.headers:
-        t = Table("Header", "Value", title="HTTP headers")
-        for k, v in redact_headers(dict(chosen.headers)).items():
-            t.add_row(Text(k), Text(v))
+    names = _header_names(chosen)
+    if names:
+        t = Table("Header", title="HTTP headers (names only)")
+        for name in names:
+            t.add_row(Text(name))
         con.print(t)
 
     labelled = [v for v in stream.variants if v.label]
     if labelled:
-        t = Table("Quality", "URL", title="Available qualities")
+        t = Table("", "Quality", "Host", title="Available qualities (* = selected)")
         for variant in sorted(labelled, key=lambda v: v.label):
-            u = redact_text(variant.url)
-            t.add_row(Text(variant.label), Text(u[:80] + "..." if len(u) > 80 else u))
+            t.add_row("*" if variant == chosen else "", Text(variant.label), Text(display_host(variant.url)))
         con.print(t)
