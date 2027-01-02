@@ -53,12 +53,14 @@ _TOKEN_SHAPE_RE = re.compile(
 )
 _PAIR_START = (
     r"(?<![\w-])(?P<name>(?:x-)?(?:access|refresh|auth|session)[_-]?token|token|auth|signature|sig|password|passwd"
-    r"|secret|(?:x-)?api[_-]?key|session(?:[_-]?id)?|sid|cf_clearance)(?P<eq>\s*=\s*)(?:(?:bearer|basic)\s+)*"
+    r"|secret|(?:x-)?api[_-]?key|session(?:[_-]?id)?|sid|cf_clearance)(?P<eq>\s*=\s*)"
 )
-_SECRET_PAIR_RE = re.compile(rf"{_PAIR_START}\S+", re.IGNORECASE)
+_PAIR_SCHEMES = r"(?:(?:bearer|basic)\s+)*"
+# skips an already hidden quoted value, so the punctuation after it stays
+_SECRET_PAIR_RE = re.compile(rf"{_PAIR_START}(?!{REDACTED}(?:[^\w\"']|\Z)){_PAIR_SCHEMES}\S+", re.IGNORECASE)
 # an unclosed quote hides the rest, as the end of the secret is unknown
 _QUOTED_PAIR_RE = re.compile(
-    rf"""{_PAIR_START}(?:"(?:[^"\\]|\\.)*(?:"|\\?\Z)|'(?:[^'\\]|\\.)*(?:'|\\?\Z))""", re.IGNORECASE | re.DOTALL
+    rf"""{_PAIR_START}{_PAIR_SCHEMES}(?:"(?:[^"\\]|\\.)*(?:"|\\?\Z)|'(?:[^'\\]|\\.)*(?:'|\\?\Z))+""", re.IGNORECASE | re.DOTALL
 )
 
 

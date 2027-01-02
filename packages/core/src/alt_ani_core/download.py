@@ -1,5 +1,6 @@
 import gc
 import os
+import re
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
@@ -21,6 +22,11 @@ from alt_ani_core.redaction import REDACTED, safe_label
 
 _LEGACY_PART_SUFFIX = ".legacy-ffmpeg"
 _STAGING_INFIX = ".redownload"
+# closed set: any other ending may come from the title
+_KNOWN_ENDING_RE = re.compile(
+    rf"(?:{re.escape(_STAGING_INFIX)})?(?:\.temp)?\.(?:mp4|mkv|webm|m4v|mov|avi|flv|ts|m2ts|3gp|ogv|wmv|mpg|mpeg|m4a|mp3|aac|ogg|opus)"
+    rf"(?:\.ytdl|\.part(?:-Frag[0-9]{{1,6}}(?:\.part)?)?)?(?:{re.escape(_LEGACY_PART_SUFFIX)}(?:\.[0-9]{{1,4}})?)?"
+)
 
 
 class _SilentLogger:
@@ -118,9 +124,10 @@ def shown_path(path: Path, series: SeriesRef, ep: EpisodeRow) -> str:
     if safe_label(series.title) == series.title:
         return str(path)
     stem = _file_stem(_file_title(series.title), ep)
-    if not path.name.startswith(stem):
+    ending = path.name.removeprefix(stem)
+    if not path.name.startswith(stem) or _KNOWN_ENDING_RE.fullmatch(ending) is None:
         return str(path.parent / REDACTED)
-    return str(path.parent / f"{_file_stem(REDACTED, ep)}{path.name.removeprefix(stem)}")
+    return str(path.parent / f"{_file_stem(REDACTED, ep)}{ending}")
 
 
 def _output_template(stream: StreamVariant, base: Path) -> str:
@@ -184,9 +191,12 @@ def _redirect_to_staging(ydl, info: dict, final_path: Path, shown: Callable[[Pat
 def _promote_staging(staging: Path, final_path: Path, shown: Callable[[Path], str]) -> None:
     try:
         os.replace(staging, final_path)
+        return
     except OSError:
-        _discard_staging(final_path)
-        raise _target_error("download.replace_failed", shown(final_path)) from None
+        pass
+    # raised outside except: __context__ would hold the real paths
+    _discard_staging(final_path)
+    raise _target_error("download.replace_failed", shown(final_path))
 
 
 def run(

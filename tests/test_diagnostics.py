@@ -526,6 +526,11 @@ class TestLabels:
             ('token=Bearer "abc 123" część 2', "token=<redacted> część 2"),
             ("token=Basic Bearer abc123 część 2", "token=<redacted> część 2"),
             ('Cookie: sid="a b"; x=abc123', "Cookie: <redacted>"),
+            ('Show (password="Open SecretC5g") część 2', "Show (password=<redacted>) część 2"),
+            ('password="Open SecretC5g"—finał', "password=<redacted>—finał"),
+            ('password="Open "SecretC5g część 2', "password=<redacted> część 2"),
+            ("password=\"Open \"'SecretC5g x' część 2", "password=<redacted> część 2"),
+            ("token=Bearer AuthC5g,abc123 część 2", "token=<redacted> część 2"),
         ],
     )
     def test_credentials_are_replaced(self, text, shown):

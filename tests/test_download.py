@@ -1008,8 +1008,10 @@ class TestCredentialInTheTitle:
     def test_replace_failure(self, fake_ydl, tmp_path, shown):
         fake_ydl.payload = b"video bytes"
         final = self._seed(tmp_path)
-        with patch("alt_ani_core.download.os.replace", side_effect=PermissionError("locked")):
+        error = PermissionError(13, "in use", str(final), None, str(final))
+        with patch("alt_ani_core.download.os.replace", side_effect=error):
             exc, sink = self._download(tmp_path, confirm_overwrite=lambda _path: True)
+        assert (exc.__cause__, exc.__context__) == (None, None)
         self._assert_safe_error(exc, "download.replace_failed", str(tmp_path / "<redacted> - ep1.mp4"), sink, shown())
         assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == {final.name: b"old"}
 
@@ -1021,6 +1023,42 @@ class TestCredentialInTheTitle:
         expected = str(tmp_path / "<redacted> - ep1.redownload.mp4.part")
         self._assert_safe_error(exc, "download.staging_locked", expected, sink, shown())
         assert final.read_bytes() == b"old" and locked.exists()
+
+    @pytest.mark.parametrize("tail", ["mp4.TitleC5g", "TitleC5g", "TitleC5g.mp4", "mp4.part.TitleC5g"])
+    def test_locked_leftover_with_an_unknown_ending(self, fake_ydl, tmp_path, shown, tail):
+        final = self._seed(tmp_path)
+        (tmp_path / f"{self._STEM}.redownload.{tail}").mkdir()
+        exc, sink = self._download(tmp_path, confirm_overwrite=lambda _path: True)
+        self._assert_safe_error(exc, "download.staging_locked", str(tmp_path / "<redacted>"), sink, shown())
+        assert final.read_bytes() == b"old"
+
+    def test_another_episode_number_is_no_match(self, fake_ydl, tmp_path, shown):
+        fake_ydl.payload = b"video bytes"
+        odd = tmp_path / "Show tokenTitleC5g - ep10 - tokenTitleC5g.mp4"
+        with patch.object(fake_ydl, "prepare_filename", lambda _self, _info: str(odd)):
+            _done, sink = self._download(tmp_path)
+        assert odd.read_bytes() == b"video bytes"
+        assert sink.events[-1] == DownloadSaved(path=str(tmp_path / "<redacted>"))
+        assert "C5g" not in shown()
+
+    @pytest.mark.parametrize(
+        "ending",
+        [
+            ".mkv",
+            ".mp4.part",
+            ".mp4.ytdl",
+            ".mp4.part-Frag12",
+            ".mp4.part-Frag12.part",
+            ".temp.mp4",
+            ".redownload.mp4",
+            ".redownload.temp.mp4",
+            ".redownload.mp4.part.legacy-ffmpeg.2",
+        ],
+    )
+    def test_known_endings_stay_visible(self, tmp_path, ending):
+        series = replace(_SERIES, title=self._TITLE)
+        shown = download.shown_path(tmp_path / f"{self._STEM}{ending}", series, _EP)
+        assert shown == str(tmp_path / f"<redacted> - ep1{ending}")
 
     def test_unexpected_file_name_is_hidden_whole(self, fake_ydl, tmp_path, shown):
         odd = self._seed(tmp_path, "x tokenTitleC5g.mp4")
