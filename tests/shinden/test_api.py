@@ -5,6 +5,7 @@ import re
 import traceback
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
+from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.parse import quote
@@ -589,6 +590,38 @@ class TestUnknownApiCode:
         )
         assert xhr_outcome(err) is outcome
         assert client.get.call_count == (1 if stage == "player_load" else 2)
+
+    @pytest.mark.parametrize("stage", ["player_load", "player_show"])
+    @pytest.mark.parametrize(
+        ("status", "outcome"),
+        [
+            (403, XhrOutcome.ACCESS_BLOCKED),
+            (429, XhrOutcome.ACCESS_BLOCKED),
+            (404, XhrOutcome.NEXT_PLAYER),
+            (410, XhrOutcome.NEXT_PLAYER),
+            (503, XhrOutcome.SERVICE_UNAVAILABLE),
+        ],
+    )
+    def test_an_http_status_enum_decides_like_its_number(self, stage, status, outcome):
+        errors = [self._raise(stage, value, self._CODE)[0] for value in (status, HTTPStatus(status))]
+        assert [xhr_outcome(err) for err in errors] == [outcome, outcome]
+        reported = xhr_report(errors[1])
+        assert reported == xhr_report(errors[0]) and type(reported.http_status) is int
+        assert stop_message(errors[1]) == stop_message(errors[0]) and f"HTTP {status}" in stop_message(errors[1])
+
+    @pytest.mark.parametrize("status", [True, "404", 404.0, 99, 1000, [404], {"404": 404}])
+    def test_a_value_that_is_no_status_decides_nothing(self, status):
+        err = _xhr_error(http_status=status)
+        assert (xhr_report(err).http_status, xhr_outcome(err)) == (None, XhrOutcome.API_PROTOCOL_ERROR)
+
+    @pytest.mark.parametrize("status", [404, HTTPStatus.NOT_FOUND])
+    def test_a_known_code_and_the_refresh_stage_come_before_the_status(self, status):
+        assert xhr_outcome(_xhr_error(http_status=status, api_code="turnstile")) is XhrOutcome.ACCESS_BLOCKED
+        assert xhr_outcome(_xhr_error(http_status=status, stage="token_refresh")) is XhrOutcome.API_PROTOCOL_ERROR
+
+    def test_unhashable_fields_do_not_break_the_decision(self):
+        err = _xhr_error(stage=["S"], category=["C"], reason={"R": 1}, api_code={"A": 1}, http_status=404)
+        assert xhr_outcome(err) is XhrOutcome.NEXT_PLAYER
 
     @pytest.mark.parametrize("stage", ["player_load", "player_show"])
     @pytest.mark.parametrize("code", ["INVALID_TOKEN", " invalid_token", "invalid_token ", "invalid_token2", "xinvalid_token"])

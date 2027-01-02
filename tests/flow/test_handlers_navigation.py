@@ -466,6 +466,16 @@ class TestPrefetchSeriesMetadata:
         assert result == {"0": _EMPTY_META, "1": meta, "2": _EMPTY_META}
         mock_warn.assert_called_once_with(CONTENT["menu"]["series"]["metadata_fetch_failed"].format(titles="S0, S2"))
 
+    def test_warning_hides_credentials_in_a_title(self):
+        hit = replace(SERIES_HIT, title="Fate token=TitleC5g część 2")
+        with (
+            patch("alt_ani_cli.ui.progress.spinner", noop_spinner),
+            patch("alt_ani_cli.ui.progress.warn") as mock_warn,
+        ):
+            _prefetch_series_metadata(self._engine(None), [hit])
+        (message,) = mock_warn.call_args.args
+        assert "Fate token=<redacted> część 2" in message
+
     def test_unparsable_hit_url_falls_back_and_warns(self):
         engine = self._engine()
         engine.series_from_url.side_effect = ShindenError("bad url")

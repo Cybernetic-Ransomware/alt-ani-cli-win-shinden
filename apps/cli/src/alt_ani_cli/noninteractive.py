@@ -11,6 +11,7 @@ from alt_ani_cli.ui import progress
 from alt_ani_core import diagnostics, download
 from alt_ani_core.errors import FilterMismatchError, IncompleteEpisodeListError, SourcesExhaustedError
 from alt_ani_core.models import FallbackPolicy, Purpose, SeriesRef
+from alt_ani_core.redaction import safe_label
 from alt_ani_core.rules.episode_range import parse_range
 from alt_ani_core.services.engine import Engine
 from alt_ani_core.shinden import episode as shinden_episode
@@ -63,7 +64,7 @@ def run(options: CliOptions, engine: Engine, cli_paths: CliPaths) -> None:  # no
 
     ref, last_ep, downloaded_eps = _pick_series(options, engine)
 
-    progress.info(_PROG["fetching_episodes"].format(title=ref.title))
+    progress.info(_PROG["fetching_episodes"].format(title=safe_label(ref.title)))
     listing = engine.episodes(ref)
     ref, episodes = listing.ref, listing.episodes
     diagnostics.series_selected(ref.id, ref.title)
@@ -72,7 +73,7 @@ def run(options: CliOptions, engine: Engine, cli_paths: CliPaths) -> None:  # no
     if not listing.complete:
         raise IncompleteEpisodeListError(
             EXCEPTIONS["shinden"]["episodes_incomplete"].format(
-                title=ref.title,
+                title=safe_label(ref.title),
                 fetched=listing.pages_fetched,
                 total=listing.pages_total,
                 reason=listing.incomplete_reason,
@@ -93,13 +94,13 @@ def run(options: CliOptions, engine: Engine, cli_paths: CliPaths) -> None:  # no
     elif options.resume and options.download:
         remaining = [ep for ep in episodes if ep.number not in downloaded_eps]
         if not remaining:
-            progress.info(_PROG["downloaded_all"].format(title=ref.title))
+            progress.info(_PROG["downloaded_all"].format(title=safe_label(ref.title)))
             return
         targets = [remaining[0]]
     elif options.resume and last_ep > 0:
         remaining = [ep for ep in episodes if ep.number > last_ep]
         if not remaining:
-            progress.warn(_PROG["watched_all"].format(title=ref.title))
+            progress.warn(_PROG["watched_all"].format(title=safe_label(ref.title)))
             remaining = episodes
         targets = [remaining[0]]
     else:
@@ -108,7 +109,7 @@ def run(options: CliOptions, engine: Engine, cli_paths: CliPaths) -> None:  # no
     purpose = Purpose.DOWNLOAD if options.download else Purpose.WATCH
 
     for ep in targets:
-        progress.info(_PROG["episode"].format(number=ep.number, title=ep.title))
+        progress.info(_PROG["episode"].format(number=ep.number, title=safe_label(ep.title)))
         diagnostics.episode_selected(ep.number, ep.title, shinden_episode.episode_path(ep.url))
 
         session = engine.open_episode(ep)
@@ -153,6 +154,6 @@ def run(options: CliOptions, engine: Engine, cli_paths: CliPaths) -> None:  # no
                 no_detach=options.no_detach,
                 mpv_log=options.mpv_log,
             )
-            playback.report_playback(result, options, title)
+            playback.report_playback(result, options, playback.episode_title(safe_label(ref.title), ep.number))
             if playback.playback_confirmed(result, options.no_detach):
                 engine.history.record_watch(ref, ep.number)

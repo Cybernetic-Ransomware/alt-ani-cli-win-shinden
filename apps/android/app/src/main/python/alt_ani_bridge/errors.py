@@ -27,7 +27,7 @@ from alt_ani_core.errors import (
     UnknownRecordError,
 )
 from alt_ani_core.history.database import STORE_ERRORS
-from alt_ani_core.rules.xhr import XhrOutcome, stop_message, xhr_outcome, xhr_report
+from alt_ani_core.rules.xhr import XhrOutcome, status_number, stop_message, xhr_outcome, xhr_report
 from alt_ani_core.transport.api import HttpStatusError, TransportError
 
 INVALID_INPUT = "invalid_input"
@@ -128,7 +128,7 @@ def _xhr(exc: ShindenXhrError) -> dict[str, Any]:
 
 
 def _http_status(exc: HttpStatusError) -> dict[str, Any]:
-    status = exc.status if type(exc.status) is int and 100 <= exc.status <= 999 else None
+    status = status_number(exc.status)
     if status is None:
         return _error("http_status", UNAVAILABLE, "HTTP error")
     if status == 403:

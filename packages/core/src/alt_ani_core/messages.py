@@ -17,6 +17,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "xhr_protocol": "shinden player API returned an unexpected response on {stage} ({detail}). Automatic attempts stopped.",
         "xhr_next_player": "This player did not work on {stage} ({detail}) — you can try another player.",
         "retry_after_hint": "The server asks to wait {seconds} s.",
+        "antibot_delay_hint": "Try setting ALT_ANI_CLI_ANTIBOT_DELAY=7",
         "no_iframe": "player_show returned no iframe for online_id={online_id} ({length} characters). Try setting "
         "ALT_ANI_CLI_ANTIBOT_DELAY=7",
         "iframe_no_src": "iframe has no src for online_id={online_id}",

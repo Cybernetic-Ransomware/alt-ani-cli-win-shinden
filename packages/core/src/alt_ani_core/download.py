@@ -17,6 +17,7 @@ from alt_ani_core.events import (
 )
 from alt_ani_core.messages import text
 from alt_ani_core.models import EpisodeRow, SeriesRef, StreamProtocol, StreamVariant
+from alt_ani_core.redaction import safe_label
 
 _LEGACY_PART_SUFFIX = ".legacy-ffmpeg"
 _STAGING_INFIX = ".redownload"
@@ -194,7 +195,10 @@ def run(
     opts = base_options(stream, _SilentLogger(), [_stop_when_cancelled])
     opts["outtmpl"] = _output_template(stream, dest_dir / f"{safe_title} - ep{ep_label}")
 
-    events.emit(DownloadStarted(title=safe_title, episode_label=ep_label, directory=str(dest_dir)))
+    # the file name drops the punctuation that marks a credential, so the original title is checked
+    label = safe_label(series.title)
+    shown_title = safe_title if label == series.title else label
+    events.emit(DownloadStarted(title=shown_title, episode_label=ep_label, directory=str(dest_dir)))
     failure: tuple[str, int | None] | None = None
     interrupted = False
     staging: Path | None = None

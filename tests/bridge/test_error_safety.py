@@ -4,6 +4,7 @@ import json
 import math
 import uuid
 from dataclasses import replace
+from http import HTTPStatus
 from unittest.mock import patch
 
 import pytest
@@ -327,6 +328,28 @@ class TestXhr:
         assert (stopped["code"], stopped["retryable"]) == ("xhr_service_unavailable", True)
         assert (stopped["params"]["stage"], stopped["params"]["http_status"]) == ("player_show", 503)
 
+    @pytest.mark.parametrize("stage", ["player_load", "player_show"])
+    @pytest.mark.parametrize(
+        ("status", "code", "retryable"),
+        [
+            (403, "xhr_access_blocked", False),
+            (429, "xhr_access_blocked", False),
+            (404, "sources_exhausted", False),
+            (410, "sources_exhausted", False),
+            (503, "xhr_service_unavailable", True),
+        ],
+    )
+    def test_an_http_status_enum_is_the_same_status(self, client, stage, status, code, retryable):
+        session_id, sources = _open(client)
+        errors = []
+        for value in (status, HTTPStatus(status)):
+            _xhr_reply(client, value, stage)
+            errors.append(client.error("resolve", session_id=session_id, online_id=sources[0]["online_id"]))
+        assert errors[0] == errors[1]
+        assert (errors[1]["code"], errors[1]["retryable"]) == (code, retryable)
+        if code != "sources_exhausted":
+            assert errors[1]["params"]["http_status"] == status
+
     def test_unsafe_fields_of_a_hand_built_error(self):
         exc = core_errors.ShindenXhrError(
             "TextC5g",
@@ -348,6 +371,24 @@ class TestXhr:
         assert error["code"] == "sources_exhausted"
         assert error["params"]["attempts"] == [{"online_id": sources[0]["online_id"], "host": None, "error": "ShindenXhrError"}]
         assert carriers(error, CODE) == []
+
+
+class TestHttpStatus:
+    def test_an_enum_status(self):
+        forbidden = describe(HttpStatusError(HTTPStatus.FORBIDDEN))
+        assert (forbidden["code"], forbidden["params"]) == ("access_blocked", {"block": "http_403"})
+        unavailable = describe(HttpStatusError(HTTPStatus.SERVICE_UNAVAILABLE))
+        assert (unavailable["code"], unavailable["retryable"]) == ("http_status", True)
+        assert type(unavailable["params"]["status"]) is int and unavailable["params"] == {"status": 503}
+
+    @pytest.mark.parametrize("status", [True, "503", 503.0, 99, 1000, None, [503]])
+    def test_anything_else_is_no_status(self, status):
+        error = describe(HttpStatusError(status))
+        assert (error["code"], error["retryable"], error["params"]) == ("http_status", False, {})
+
+    def test_a_stored_job_status(self, v2):
+        stored = _job_with(v2, JobError("transfer.http_error", (("http_status", HTTPStatus.BAD_GATEWAY), ("retries", 1))))
+        assert stored["last_error"]["params"] == {"http_status": 502, "retries": 1}
 
 
 class TestAttempts:
@@ -407,7 +448,12 @@ def test_batch_result_codes(code, shown):
 
 @pytest.mark.parametrize(
     ("name", "shown"),
-    [("Cookie: sid=CookieC5g", "Cookie: <redacted>"), ("Łowcy & Smoki", "Łowcy & Smoki")],
+    [
+        ("Cookie: sid=CookieC5g", "Cookie: <redacted>"),
+        ("Basic dXNlcjpwYXNz", "Basic <redacted>"),
+        ("//cdn.example/PathC5g?BareC5g#FragC5g", "<redacted>"),
+        ("Łowcy & Smoki", "Łowcy & Smoki"),
+    ],
 )
 def test_source_failed_event_and_exact_source_name(v2, name, shown):
     page = episode_html().replace('"player": "Byse"', f'"player": {json.dumps(name)}')

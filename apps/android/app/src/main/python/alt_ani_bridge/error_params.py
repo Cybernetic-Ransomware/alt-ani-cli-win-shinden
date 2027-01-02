@@ -11,6 +11,7 @@ from alt_ani_core.errors import ShindenError
 from alt_ani_core.models import FallbackPolicy, Purpose
 from alt_ani_core.redaction import UNKNOWN_HOST, display_host
 from alt_ani_core.rules.episodes import MODES
+from alt_ani_core.rules.xhr import status_number
 from alt_ani_core.state import AlternativesPolicy, DownloadNetwork, ItemStatus, JobState, NetworkKind
 
 Check = Callable[[object], bool]
@@ -54,7 +55,7 @@ def number(value: object) -> bool:
 
 
 def _status(value: object) -> bool:
-    return type(value) is int and 100 <= value <= 999
+    return status_number(value) is not None
 
 
 def _matches(pattern: str) -> Check:
@@ -278,7 +279,8 @@ UNKNOWN = "unknown"
 def _checked(params: object, checks: Mapping[str, Check]) -> dict[str, Any]:
     if not isinstance(params, Mapping):
         return {}
-    return {key: params[key] for key, check in checks.items() if key in params and check(params[key])}
+    passed = {key: params[key] for key, check in checks.items() if key in params and check(params[key])}
+    return {key: status_number(value) if checks[key] is _status else value for key, value in passed.items()}
 
 
 def spec_of(code: object) -> Spec | None:

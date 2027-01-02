@@ -192,7 +192,8 @@ Error `params` are an allowlist per `code` with a check per value (`error_params
 a foreign key, a token under a known key or text echoed from the request. Alphabet and length do not tell a code from a
 token, so text is compared with closed sets, and messages come from fixed templates instead of exception text. Within
 2.1 this removes values and adds none: `unknown_method` lost `method`, `unknown_field` names the enclosing object, and a
-value that fails its check is absent (or `null` in an object of fixed shape). Kotlin decides on `code` and reads only
+value that fails its check is absent, or `null` in an object of fixed shape; an unknown `attempts[].error` becomes the
+constant `"ShindenError"`. Kotlin decides on `code` and reads only
 `problem` from the params, so no app change was needed. Successful data is never filtered.
 
 ### Spikes (2026-11-13, Linux 7.0, Python 3.14.6; scripts not committed)

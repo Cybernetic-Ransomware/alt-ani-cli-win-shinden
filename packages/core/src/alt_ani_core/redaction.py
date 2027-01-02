@@ -1,5 +1,6 @@
 """Display-only redaction of URL query values and secret headers — never apply to request data."""
 
+import base64
 import re
 from collections.abc import Mapping
 
@@ -25,17 +26,33 @@ _QUERY_RE = re.compile(r"(?<=\S)(?<!\\\\)(?P<sep>[?#])(?P<query>[^\s\"`#]*)")
 _PARAM_RE = re.compile(r"(?P<lead>^|&)(?P<name>[^=&]+)=(?P<value>[^&]*)")
 _USERINFO_RE = re.compile(r"(?<=://)[^/\s@?#]+@")
 
-_URL_WORD_RE = re.compile(r"://|%3a%2f%2f|[?&][\w.~%\[\]-]+=|\beyJ[\w-]+\.[\w-]+\.", re.IGNORECASE)
+_HOST = r"(?:(?:[\w-]+\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)|\d{1,3}(?:\.\d{1,3}){3}|localhost|\[[0-9a-f:.]+\])\.?(?::\d+)?"
+_URL_WORD_RE = re.compile(
+    r"://|%2f%2f|[?&][\w.~%\[\]-]+=|\beyJ[\w-]+\.[\w-]+\."
+    # the host after "//" tells an address from ".hack//SIGN", a path before "?" or "#" from "Dr.Stone?Nowy"
+    rf"|(?<![\w:/])//(?:[^\s/@]*@)?{_HOST}(?![\w-])"
+    rf"|(?<![\w./-]){_HOST}/[^\s?#]*[?#]\S*\w"
+    rf"|(?<![\w./-])(?-i:(?=[^A-Z?#]+[?#])){_HOST}[?#]\S*\w",
+    re.IGNORECASE,
+)
+# a header's value may hold spaces, so it ends with the text
 _AUTH_HEADER_RE = re.compile(
-    r"(?<![\w-])(?P<name>(?:proxy-)?authorization|(?:x-)?api-key|x-auth-token)\s*:\s*\S.*", re.IGNORECASE | re.DOTALL
+    r"(?<![\w-])(?P<name>(?:(?:proxy-)?authorization|(?:x-)?api-key|x-auth-token)\s*:|(?:proxy-)?authorization\s*=)"
+    r"(?P<gap>\s*)\S.*",
+    re.IGNORECASE | re.DOTALL,
 )
 # a cookie needs a name=value pair, so a title like "Cookie: The Movie" stays
-_COOKIE_RE = re.compile(r"(?<![\w-])(?P<name>(?:set-)?cookie)\s*:\s*[^\s=;,]+=\S.*", re.IGNORECASE | re.DOTALL)
-# a digit and 16 characters tell a credential from "Bearer of the …"
-_SCHEME_RE = re.compile(r"\b(?P<name>bearer|basic)\s+(?=\S*\d)[\w.~+/=-]{16,}", re.IGNORECASE)
+_COOKIE_RE = re.compile(r"(?<![\w-])(?P<name>(?:set-)?cookie\s*:)(?P<gap>\s*)[^\s=;,]+=\S.*", re.IGNORECASE | re.DOTALL)
+_SCHEME_RE = re.compile(
+    r"\b(?P<lead>(?P<name>bearer|basic)(?:\s|:|%20)+[\"'(]?)(?!(?:bearer|basic)\b)(?P<token>[\w.~+/=-]+)(?!<)", re.IGNORECASE
+)
+# shapes no ordinary word of a title has, so "Basic Instinct" stays
+_TOKEN_SHAPE_RE = re.compile(
+    r"(?=.{6})(?:.*[A-Za-z]\d+[A-Za-z]|.*_|.*[A-Za-z0-9]=+$|(?:.*?[a-z][A-Z]){3}|.*[A-Za-z0-9]{20})|(?=.*\d).{16}"
+)
 _SECRET_PAIR_RE = re.compile(
-    r"(?<![\w-])(?P<name>(?:access|refresh|auth|session)[_-]?token|token|authorization|auth|signature|sig|password|passwd"
-    r"|secret|(?:x-)?api[_-]?key|session(?:[_-]?id)?|sid|cf_clearance)(?P<eq>\s*=\s*)\S+",
+    r"(?<![\w-])(?P<name>(?:x-)?(?:access|refresh|auth|session)[_-]?token|token|auth|signature|sig|password|passwd"
+    r"|secret|(?:x-)?api[_-]?key|session(?:[_-]?id)?|sid|cf_clearance)(?P<eq>\s*=\s*)(?:(?:bearer|basic)\s+)?\S+",
     re.IGNORECASE,
 )
 
@@ -55,13 +72,29 @@ def redact_text(text: object) -> str:
     return _QUERY_RE.sub(_redact_query, s)
 
 
+def _is_user_and_password(token: str) -> bool:
+    try:
+        text = base64.b64decode(token.rstrip("=") + "=" * (-len(token.rstrip("=")) % 4), altchars=b"-_", validate=True).decode()
+    except ValueError:
+        return False
+    return ":" in text and text.isprintable()
+
+
+def _redact_scheme(match: re.Match[str]) -> str:
+    token = match["token"]
+    secret = token.isascii() and (
+        _TOKEN_SHAPE_RE.match(token) is not None or (match["name"].lower() == "basic" and _is_user_and_password(token))
+    )
+    return f"{match['lead']}{REDACTED}" if secret else match[0]
+
+
 def safe_label(text: str) -> str:
     """Replaces URLs and recognisable credentials only; a bare opaque token looks like any other word and stays."""
     # headers first: replacing a URL inside one would hide the rest of its value from these patterns
     for pattern in (_AUTH_HEADER_RE, _COOKIE_RE):
-        text = pattern.sub(lambda m: f"{m['name']}: {REDACTED}", text)
+        text = pattern.sub(lambda m: f"{m['name']}{' ' if m['gap'] else ''}{REDACTED}", text)
     text = re.sub(r"\S+", lambda m: REDACTED if _URL_WORD_RE.search(m[0]) else m[0], text)
-    text = _SCHEME_RE.sub(lambda m: f"{m['name']} {REDACTED}", text)
+    text = _SCHEME_RE.sub(_redact_scheme, text)
     return _SECRET_PAIR_RE.sub(lambda m: f"{m['name']}{m['eq']}{REDACTED}", text)
 
 

@@ -128,6 +128,32 @@ class TestParseDiagnosticsLog:
         assert case.http_status_before == 403
         assert case.used_fallback_before is False
 
+    @pytest.mark.parametrize(
+        ("label", "secret"),
+        [
+            ("Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+            ("Bearer ABCDEFGHIJKLMNOPQRST", "ABCDEFGHIJKLMNOPQRST"),
+            ("authorization=Bearer AuthC5g", "AuthC5g"),
+            ("//cdn.example/PathC5g?BareC5g#FragC5g", "C5g"),
+            ("cdn.example/video?BareC5g", "BareC5g"),
+        ],
+    )
+    def test_a_session_file_and_its_replay_case_hold_no_secret(self, tmp_path, label, secret):
+        log_path = diagnostics.configure(tmp_path)
+        diagnostics.series_selected("1", f"Seria {label}")
+        diagnostics.episode_selected(1.0, f"Odcinek {label}", "/episode/1-fate/view/11")
+        diagnostics.player_selected("42", f"Player {label}", None)
+        diagnostics.health_defer("retry", "host.example", "42", f"Player {label}", "degraded", None, None)
+        diagnostics.resolve_result(None, False, "NoStreamError", 0.1)
+
+        (case,), skipped = parse_diagnostics_log(log_path)
+
+        assert secret not in log_path.read_text(encoding="utf-8") + repr(case)
+        assert (skipped, case.episode_path, case.online_id) == (0, "/episode/1-fate/view/11", "42")
+        names = (case.series_title, case.episode_title, case.player_name)
+        assert [name.split()[0] for name in names] == ["Seria", "Odcinek", "Player"]
+        assert all("<redacted>" in name for name in names)
+
     def test_a_real_session_file_gives_one_exact_case(self, tmp_path):
         log = diagnostics.configure(tmp_path)
         diagnostics.series_selected("1", "Łowcy & Smoki https://cdn.example/v.mp4?sig=UrlC5g")

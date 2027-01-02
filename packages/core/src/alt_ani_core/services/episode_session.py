@@ -409,10 +409,9 @@ class EpisodeSession:
         )
         # a shared-API stop is not this source's failure; the caller reports it from the raised error
         if not self._source.stops_operation(exc):
+            text = xhr_rules.attempt_message(exc) if isinstance(exc, ShindenXhrError) else redact_text(exc)
             self._engine.events.emit(
-                SourceAttemptFailed(
-                    player=safe_label(candidate.player), episode=self.episode.number, redacted_text=redact_text(exc)
-                )
+                SourceAttemptFailed(player=safe_label(candidate.player), episode=self.episode.number, redacted_text=text)
             )
 
 

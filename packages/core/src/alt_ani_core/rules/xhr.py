@@ -83,6 +83,13 @@ def _integer(value: object, minimum: int, maximum: int) -> int | None:
     return value if type(value) is int and minimum <= value <= maximum else None
 
 
+def status_number(value: object) -> int | None:
+    """Accepts ``http.HTTPStatus`` too, as a plain int; a bool is no status."""
+    if isinstance(value, int) and not isinstance(value, bool) and 100 <= value <= 999:
+        return int(value)
+    return None
+
+
 def known_api_code(code: object) -> str | None:
     """The server picks ``error.code``, and a token can look like a code, so only exact known values are kept."""
     return _one_of(code, ACCESS_BLOCK_CODES)
@@ -92,7 +99,7 @@ def xhr_report(err: ShindenXhrError) -> XhrReport:
     return XhrReport(
         stage=_one_of(err.stage, _STAGES),
         category=_one_of(err.category, _CATEGORIES),
-        http_status=_integer(err.http_status, 100, 999),
+        http_status=status_number(err.http_status),
         api_code=known_api_code(err.api_code),
         retry_after=_integer(err.retry_after, 0, _MAX_RETRY_AFTER_SEC),
         reason=_one_of(err.reason, _REASONS),
@@ -101,18 +108,18 @@ def xhr_report(err: ShindenXhrError) -> XhrReport:
 
 def xhr_outcome(err: ShindenXhrError) -> XhrOutcome:
     """Fallback policy only; classification already happened when ``err`` was raised."""
-    report = xhr_report(err)
-    status = report.http_status
-    if report.api_code is not None or status in (401, 403, 429):
+    # not from the report: what may be shown must not decide what happens next
+    status = status_number(err.http_status)
+    if known_api_code(err.api_code) is not None or status in (401, 403, 429):
         return XhrOutcome.ACCESS_BLOCKED
-    if report.category in _TRANSPORT_CATEGORIES or (status is not None and status >= 500):
+    if _one_of(err.category, _TRANSPORT_CATEGORIES) or (status is not None and status >= 500):
         return XhrOutcome.SERVICE_UNAVAILABLE
-    if report.reason in _PLAYERS_CHANGED_REASONS:
+    if _one_of(err.reason, _PLAYERS_CHANGED_REASONS):
         return XhrOutcome.PLAYERS_CHANGED
-    if report.stage == STAGE_REFRESH:
+    if err.stage == STAGE_REFRESH:
         # the episode page backs every player, so a refresh failure (even a 404) is never one player's
         return XhrOutcome.API_PROTOCOL_ERROR
-    if report.category == CATEGORY_NO_STREAM_URL or status in (404, 410):
+    if err.category == CATEGORY_NO_STREAM_URL or status in (404, 410):
         return XhrOutcome.NEXT_PLAYER
     # no api_code is known to be source-specific, so an unrecognised one stops rather than walks on
     return XhrOutcome.API_PROTOCOL_ERROR
@@ -145,3 +152,9 @@ def stop_message(err: ShindenXhrError) -> str:
     if report.retry_after is not None:
         msg = f"{msg} {_API['retry_after_hint'].format(seconds=report.retry_after)}"
     return msg
+
+
+def attempt_message(err: ShindenXhrError) -> str:
+    """Why one source failed; like ``stop_message``, never the exception's own text."""
+    message = stop_message(err)
+    return f"{message} {_API['antibot_delay_hint']}" if err.reason == "no_iframe" else message

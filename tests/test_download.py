@@ -1,5 +1,6 @@
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -141,6 +142,13 @@ class TestDownloadOptions:
             _hls(), EpisodeRow(number=5.5, title="Ep", url="https://shinden.pl/episode/5"), _SERIES, tmp_path, events=sink
         )
         assert sink.events[0] == DownloadStarted(title="Show", episode_label="5.5", directory=str(tmp_path))
+
+    def test_start_hides_a_credential_and_keeps_the_file_name(self, fake_ydl, tmp_path):
+        sink = RecordingSink()
+        series = replace(_SERIES, title="Show token=TitleC5g")
+        download.run(_hls(), _EP, series, tmp_path, events=sink)
+        assert sink.events[0].title == "Show token=<redacted>"
+        assert "Show tokenTitleC5g - ep" in str(fake_ydl.instances[-1].opts["outtmpl"])
 
     def test_fractional_episode_keeps_the_dot_in_the_file_name(self, fake_ydl, tmp_path):
         download.run(_hls(), EpisodeRow(number=10.5, title="Ep", url="https://shinden.pl/episode/10"), _SERIES, tmp_path)

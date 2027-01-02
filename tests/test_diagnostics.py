@@ -1,5 +1,6 @@
 """Tests for the local session diagnostics log — redaction and file lifecycle."""
 
+import itertools
 import logging
 import os
 import shlex
@@ -452,6 +453,15 @@ class TestLabels:
             "Token: początek",
             ".hack//SIGN",
             "100% Pascal-sensei; część 2",
+            "Basic Training: Level 2",
+            "Basic Chemistry101",
+            "Bearer Extraordinarily-Long-Unbreakable-Curse",
+            "//SIGN",
+            "Fate//Zero #2?",
+            "Dr.Stone?Nowy",
+            "No.Six/Nine?!",
+            "Vol.2/3?Finał",
+            "Authorization",
         ],
     )
     def test_ordinary_names_stay_exact(self, text):
@@ -473,11 +483,50 @@ class TestLabels:
             ("Ep eyJhbGciOi.eyJzdWIiC5g.c2ln", "Ep <redacted>"),
             ("Ep token=C5g część 2", "Ep token=<redacted> część 2"),
             ("cf_clearance = C5g", "cf_clearance = <redacted>"),
+            ("authorization=Bearer AuthC5g", "authorization=<redacted>"),
+            ("Ep AUTHORIZATION = bearer AuthC5g", "Ep AUTHORIZATION = <redacted>"),
+            ("Authorization=Basic dXNlcjpwYXNz", "Authorization=<redacted>"),
+            ('authorization=Digest username="u", response="C5g"', "authorization=<redacted>"),
+            ("Authorization: Bearer AuthC5g", "Authorization: <redacted>"),
+            ("token=Bearer AuthC5g część 2", "token=<redacted> część 2"),
+            ("Ep Basic dXNlcjpwYXNz część 2", "Ep Basic <redacted> część 2"),
+            ("Basic YTpi", "Basic <redacted>"),
+            ("Bearer ABCDEFGHIJKLMNOPQRST", "Bearer <redacted>"),
+            ("Ep bearer AuthC5g część 2", "Ep bearer <redacted> część 2"),
+            ('Ep (Bearer "AuthC5g")', 'Ep (Bearer "<redacted>")'),
+            ("Basic Bearer AuthC5g", "Basic Bearer <redacted>"),
+            ("Ep //cdn.example/PathC5g?BareC5g#FragC5g część 2", "Ep <redacted> część 2"),
+            ("//cdn.example/PathC5g#FragC5g", "<redacted>"),
+            ("//u:C5g@cdn.example:8443/v", "<redacted>"),
+            ("Ep cdn.example/video?BareC5g część 2", "Ep <redacted> część 2"),
+            ("cdn.example/video#FragC5g", "<redacted>"),
+            ("cdn.example?BareC5g", "<redacted>"),
+            ("192.0.2.1:8080/v?BareC5g", "<redacted>"),
         ],
     )
     def test_credentials_are_replaced(self, text, shown):
         assert safe_label(text) == shown
         assert safe_label(shown) == shown
+
+    def test_a_second_pass_changes_nothing(self):
+        parts = (
+            "Bearer",
+            "basic",
+            "AuthC5g",
+            "authorization",
+            "=",
+            ":",
+            "token=",
+            "Cookie:",
+            "sid=a",
+            "//cdn.example/a?b",
+            "x-api-key",
+            '"',
+        )
+        for combo in itertools.product(parts, repeat=3):
+            for joiner in ("", " "):
+                once = safe_label(joiner.join(combo))
+                assert safe_label(once) == once, combo
 
     def test_every_label_field_of_the_log(self, tmp_path):
         log_path = diagnostics.configure(tmp_path)

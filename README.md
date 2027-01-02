@@ -307,7 +307,13 @@ It encodes the literal string `_guest_:0,5,21000000,255,4174293644` in Base64. A
 
 **Episode page token** — the default player API uses the short-lived token each episode page carries. It is kept in memory for that episode only and is never written to history, caches or the diagnostics log.
 
-**Diagnostics log** — a player API error shows the server's code only when it is one of the six known block codes; any other code is left out. Series titles, episode titles and player names are written as they are, unless they contain a URL (also without a scheme but with a query), an `Authorization`, `Cookie`, `Set-Cookie` or API key header, a `Bearer`/`Basic` credential, a JWT or a pair such as `token=…`; that part becomes `<redacted>`. This recognises shapes, not secrets: an opaque token standing alone in a title looks like any other word and stays. Read a log before sharing it.
+**Diagnostics log and messages** — a player API error shows the server's code only when it is one of the six known block codes; any other code is left out. Series titles, episode titles and player names are written to the log, and shown in status messages, as they are, except for a part that becomes `<redacted>`:
+
+- an address with a scheme, one that starts with `//` and a host, or a host with a path and a query or fragment (`cdn.example/video?abc`);
+- the value of an `Authorization` (also `authorization=…`), `Cookie`, `Set-Cookie` or API key header, a JWT, or a pair such as `token=…`;
+- the word after `Basic` when it decodes to `user:password`, and the word after `Basic` or `Bearer` when it is built like a token: a digit between letters, an underscore, `=` padding, several inner capitals, 20 letters and digits in a row, or 16 characters with a digit.
+
+This recognises shapes, not secrets. An opaque token alone in a title, a short one after `Bearer` without such a shape (`Bearer abcdef`, `Bearer abc123`) or a path without a query looks like ordinary text and stays; an ordinary title built like one of the above is partly hidden. Menus, watch history, the title given to the player and the names of downloaded files keep the exact text, so a path shown after a download may contain it. Read a log before sharing it.
 
 ## Developer tools
 

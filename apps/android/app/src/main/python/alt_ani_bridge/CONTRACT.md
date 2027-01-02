@@ -43,7 +43,9 @@ It carries no exception text, server text, path or request input.
 - every other text is one of a closed set (`problem`, `expected`, `state`, `requested`, `reason`, `block`, …).
 
 A key whose value fails is left out, so read every param as optional. Objects with a fixed shape keep their keys and
-hold `null` instead: the params of `xhr_*`, the elements of `attempts` and a job's `interaction`. An error whose `code`
+hold `null` instead: the params of `xhr_*`, the `online_id` and `host` of an `attempts` element and a job's
+`interaction`. An attempt's `error` is never `null`: it is the class name of an engine error, and `"ShindenError"` when
+the name is not one. An error whose `code`
 is not one of these gets the code of its class (e.g. `storage`, `parse`) with no params, or `internal` for the bridge's
 own errors. Successful data is not filtered: stream URLs, headers, titles and source names are exact.
 

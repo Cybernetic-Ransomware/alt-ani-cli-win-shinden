@@ -1,3 +1,4 @@
+from dataclasses import replace
 from unittest.mock import patch
 
 import pytest
@@ -8,6 +9,7 @@ from alt_ani_cli.flow import handlers
 from alt_ani_cli.flow.handlers import HANDLERS, run_interactive
 from alt_ani_cli.flow.state import BACK, FlowState, Screen
 from alt_ani_cli.player.runner import PlayResult
+from alt_ani_cli.ui import progress
 from alt_ani_core.errors import NoStreamError
 from alt_ani_core.events import SourceAttemptFailed
 from alt_ani_core.models import EpisodeListing
@@ -24,6 +26,7 @@ from .support import (
     PLAYER3,
     SERIES_REF,
     STREAM,
+    STREAM_B,
     FakeDownloads,
     episode_html,
     http,
@@ -639,3 +642,69 @@ class TestHandlerTable:
             pytest.raises(ZeroDivisionError),
         ):
             run_interactive(CliOptions(), make_engine(), cli_paths)
+
+
+@pytest.mark.unit
+class TestCredentialsInNames:
+    """Messages show a cleaned copy; the menu, the downloader and history get the exact names."""
+
+    @pytest.fixture
+    def rich_output(self, monkeypatch, capsys):
+        monkeypatch.setenv("COLUMNS", "1000")
+        for name in ("_console", "_err_console"):
+            monkeypatch.setattr(progress, name, None)
+        return lambda: " ".join("".join(capsys.readouterr()).split())
+
+    def _run(self, engine, cli_paths, shinden, *, action, downloads=None, play=None):
+        ref = replace(SERIES_REF, title="Fate https://cdn.example/v.mp4?sig=UrlC5g")
+        ep = replace(PAGE_EP, title="Ep Authorization: Bearer AuthC5g")
+        marked = replace(PLAYER, player="Cookie: sid=CookieC5g")
+        shinden.episode(ep, episode_html([marked, PLAYER2]))
+        for player in (marked, PLAYER2):
+            shinden.player(player)
+        offered = []
+
+        def pick_player(players, **_kw):
+            offered.append([p.player for p in players])
+            return "pick", players[len(offered) - 1]
+
+        with (
+            patch("alt_ani_cli.ui.progress.spinner", noop_spinner),
+            patch("alt_ani_core.shinden.series.list_episodes", return_value=EpisodeListing(ref, [ep])),
+            patch("alt_ani_cli.ui.menus.select_episodes", return_value=[ep]),
+            patch("alt_ani_cli.ui.menus.select_player_once", side_effect=pick_player),
+            patch("alt_ani_cli.ui.menus.select_action", return_value=action),
+            patch("alt_ani_cli.flow.handlers.download.run", side_effect=downloads),
+            patch("alt_ani_cli.flow.handlers.player_runner.play", return_value=play) as mock_play,
+            patch(_EXTRACT, side_effect=[STREAM, STREAM_B]),
+        ):
+            run_interactive(CliOptions(url="https://shinden.pl/series/1-fate"), engine, cli_paths)
+        return ref, offered, mock_play
+
+    def test_failed_download_moves_to_another_source(self, make_engine, cli_paths, shinden, rich_output):
+        engine = make_engine(xhr_backend="api4")
+        downloads = FakeDownloads(fail_urls=[STREAM.default.url])
+
+        ref, offered, _play = self._run(engine, cli_paths, shinden, action="download", downloads=downloads)
+
+        shown = rich_output()
+        assert "C5g" not in shown
+        for message in (
+            "Odcinek 8: Ep Authorization: <redacted>",
+            "Pobieranie z playera 'Cookie: <redacted>' nie powiodło się.",
+            "Player 'Cookie: <redacted>' nie zadziałał — wybierz inny:",
+        ):
+            assert message in shown
+        assert offered == [["Cookie: sid=CookieC5g", PLAYER2.player]] * 2
+        assert downloads.outcomes == [("failed", 8.0), ("downloaded", 8.0)]
+        assert {call["ref"].title for call in downloads.calls} == {ref.title}
+        assert [entry.series for entry in engine.history.download_entries()] == [ref]
+
+    def test_playback_report(self, make_engine, cli_paths, shinden, rich_output):
+        engine = make_engine(xhr_backend="api4")
+
+        ref, _offered, play = self._run(engine, cli_paths, shinden, action="play", play=PlayResult(0, 0.0))
+
+        shown = rich_output()
+        assert "C5g" not in shown and "Odtwarzam w mpv: Fate <redacted> — Odcinek 8" in shown
+        assert play.call_args.kwargs["title"] == f"{ref.title} — Odcinek 8"
