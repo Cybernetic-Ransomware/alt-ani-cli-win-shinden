@@ -6,7 +6,7 @@ from pathlib import Path
 
 from alt_ani_core.cancel import NEVER, CancelToken
 from alt_ani_core.config import USER_AGENT, YTDLP_SOCKET_TIMEOUT_SEC
-from alt_ani_core.errors import DownloadFailedError, DownloadTargetError, EngineInterrupt
+from alt_ani_core.errors import FAILED, DownloadFailedError, DownloadTargetError, EngineInterrupt, classify_os_error
 from alt_ani_core.events import (
     NULL_SINK,
     DownloadLog,
@@ -17,42 +17,70 @@ from alt_ani_core.events import (
 )
 from alt_ani_core.messages import text
 from alt_ani_core.models import EpisodeRow, SeriesRef, StreamProtocol, StreamVariant
-from alt_ani_core.redaction import redact_text
-
-_SUPPRESS_PREFIXES = (
-    "[generic] Extracting URL:",
-    "[redirect] Following redirect to",
-    "[info] ",
-)
 
 _LEGACY_PART_SUFFIX = ".legacy-ffmpeg"
 _STAGING_INFIX = ".redownload"
 
 
-class _EventLogger:
-    """yt-dlp logger that forwards redacted lines as events and drops noisy extraction chatter."""
-
-    def __init__(self, events: EventSink) -> None:
-        self._events = events
-
-    def _emit(self, msg: str) -> None:
-        if any(msg.startswith(p) for p in _SUPPRESS_PREFIXES):
-            return
-        self._events.emit(DownloadLog(redacted_line=redact_text(msg)))
+class _SilentLogger:
+    """Any yt-dlp line may repeat a signed path, a header or a server message."""
 
     def debug(self, msg: str) -> None:
-        if msg.startswith("[debug]"):
-            return
-        self._emit(msg)
+        pass
 
     def info(self, msg: str) -> None:
-        self._emit(msg)
+        pass
 
     def warning(self, msg: str) -> None:
-        self._emit(f"[warn] {msg}")
+        pass
 
     def error(self, msg: str) -> None:
-        self._emit(f"[error] {msg}")
+        pass
+
+
+def _cause_chain(exc: BaseException) -> list[BaseException]:
+    chain: list[BaseException] = []
+    pending: list[object] = [exc]
+    while pending and len(chain) < 16:
+        cur = pending.pop(0)
+        if not isinstance(cur, BaseException) or any(cur is seen for seen in chain):
+            continue
+        chain.append(cur)
+        exc_info = getattr(cur, "exc_info", None)
+        nested = exc_info[1] if isinstance(exc_info, tuple) and len(exc_info) > 1 else None
+        pending += [nested, getattr(cur, "cause", None), cur.__cause__, cur.__context__]
+    return chain
+
+
+def classify_failure(exc: BaseException) -> tuple[str, int | None]:
+    """Reads exception types and numbers only, never yt-dlp's text."""
+    from yt_dlp.networking.exceptions import HTTPError, TransportError
+
+    for cur in _cause_chain(exc):
+        if isinstance(cur, HTTPError):
+            status = getattr(cur, "status", None)
+            return "http_error", status if isinstance(status, int) else None
+    for cur in _cause_chain(exc):
+        if isinstance(cur, OSError) and not isinstance(cur, TimeoutError | ConnectionError):
+            code = classify_os_error(cur)
+            if code != FAILED:
+                return code, None
+    if any(isinstance(cur, TimeoutError) for cur in _cause_chain(exc)):
+        return "timeout", None
+    if any(isinstance(cur, TransportError | ConnectionError) for cur in _cause_chain(exc)):
+        return "network_error", None
+    return "unknown", None
+
+
+def report_failure(events: EventSink, category: str, http_status: int | None) -> None:
+    """An unrecognised reason gives no event."""
+    if category == "http_error" and http_status is not None:
+        reason = text("ytdlp.http_error", status=http_status)
+    elif category in ("timeout", "network_error"):
+        reason = text(f"ytdlp.{category}")
+    else:
+        return
+    events.emit(DownloadLog(redacted_line=f"[error] {reason}"))
 
 
 def base_options(
@@ -163,11 +191,11 @@ def run(
     def _stop_when_cancelled(_status: dict) -> None:
         cancel.raise_if_cancelled()
 
-    opts = base_options(stream, _EventLogger(events), [_stop_when_cancelled])
+    opts = base_options(stream, _SilentLogger(), [_stop_when_cancelled])
     opts["outtmpl"] = _output_template(stream, dest_dir / f"{safe_title} - ep{ep_label}")
 
     events.emit(DownloadStarted(title=safe_title, episode_label=ep_label, directory=str(dest_dir)))
-    failed = False
+    failure: tuple[str, int | None] | None = None
     interrupted = False
     staging: Path | None = None
     final_path: Path | None = None
@@ -186,10 +214,12 @@ def run(
             cancel.raise_if_cancelled()
             ydl.process_ie_result(info, download=True)
             cancel.raise_if_cancelled()
-    except DownloadError:
-        failed = True
-    except EngineInterrupt, KeyboardInterrupt:
+    except DownloadError as exc:
+        failure = classify_failure(exc)
+    except (EngineInterrupt, KeyboardInterrupt) as exc:
         interrupted = True
+        # may have been raised while yt-dlp handled its own error, whose text holds the URL
+        exc.__cause__ = exc.__context__ = None
         raise
     finally:
         if interrupted and staging is not None and final_path is not None:
@@ -197,12 +227,14 @@ def run(
             gc.collect()
             _discard_staging(final_path)
 
-    if failed or final_path is None:
+    if failure is not None or final_path is None:
         # Outside except on purpose: yt-dlp's leaked .part handle sits in a traceback cycle (WinError 32 on reuse).
         gc.collect()
         if staging is not None and final_path is not None:
             _discard_staging(final_path)
         cancel.raise_if_cancelled()
+        if failure is not None:
+            report_failure(events, *failure)
         raise _failed()
 
     if staging is not None:

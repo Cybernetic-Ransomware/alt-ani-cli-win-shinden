@@ -12,8 +12,8 @@ from urllib.parse import urljoin
 
 from alt_ani_core.cancel import NEVER, CancelToken
 from alt_ani_core.config import YTDLP_SOCKET_TIMEOUT_SEC
-from alt_ani_core.download import _EventLogger, base_options
-from alt_ani_core.errors import FAILED, EngineInterrupt, ShindenError, classify_os_error
+from alt_ani_core.download import _cause_chain, _SilentLogger, base_options, classify_failure, report_failure
+from alt_ani_core.errors import EngineInterrupt, ShindenError
 from alt_ani_core.events import NULL_SINK, EventSink
 from alt_ani_core.models import StreamVariant
 from alt_ani_core.rules.resume import KIND_HLS, KIND_HTTP, checkpoint_of, identity_fields
@@ -288,34 +288,21 @@ def _bound_ydl(opts: dict, guard: _Guard):
     return BoundYoutubeDL(opts)
 
 
-class _StopLogger(_EventLogger):
-    """yt-dlp retries a stalled read without calling progress hooks; its retry warnings are a stop checkpoint too."""
+class _StopLogger(_SilentLogger):
+    """yt-dlp retries a stalled read without calling progress hooks, so its messages are stop checkpoints."""
 
-    def __init__(self, events: EventSink, cancel: CancelToken) -> None:
-        super().__init__(events)
+    def __init__(self, cancel: CancelToken) -> None:
         self._cancel = cancel
+
+    def debug(self, msg: str) -> None:
+        # where yt-dlp announces download retries
+        self._cancel.raise_if_cancelled()
 
     def warning(self, msg: str) -> None:
         self._cancel.raise_if_cancelled()
-        super().warning(msg)
 
     def error(self, msg: str) -> None:
         self._cancel.raise_if_cancelled()
-        super().error(msg)
-
-
-def _cause_chain(exc: BaseException) -> list[BaseException]:
-    chain: list[BaseException] = []
-    pending: list[object] = [exc]
-    while pending and len(chain) < 16:
-        cur = pending.pop(0)
-        if not isinstance(cur, BaseException) or any(cur is seen for seen in chain):
-            continue
-        chain.append(cur)
-        exc_info = getattr(cur, "exc_info", None)
-        nested = exc_info[1] if isinstance(exc_info, tuple) and len(exc_info) > 1 else None
-        pending += [nested, getattr(cur, "cause", None), cur.__cause__, cur.__context__]
-    return chain
 
 
 def _release_handles(exc: BaseException) -> None:
@@ -328,22 +315,7 @@ def _release_handles(exc: BaseException) -> None:
 
 
 def classify(exc: BaseException) -> TransferFailed:
-    from yt_dlp.networking.exceptions import HTTPError, TransportError
-
-    for cur in _cause_chain(exc):
-        if isinstance(cur, HTTPError):
-            status = getattr(cur, "status", None)
-            return TransferFailed("http_error", status if isinstance(status, int) else None)
-    for cur in _cause_chain(exc):
-        if isinstance(cur, OSError) and not isinstance(cur, TimeoutError | ConnectionError):
-            code = classify_os_error(cur)
-            if code != FAILED:
-                return TransferFailed(code)
-    if any(isinstance(cur, TimeoutError) for cur in _cause_chain(exc)):
-        return TransferFailed("timeout")
-    if any(isinstance(cur, TransportError | ConnectionError) for cur in _cause_chain(exc)):
-        return TransferFailed("network_error")
-    return TransferFailed("unknown")
+    return TransferFailed(*classify_failure(exc))
 
 
 def _fetch_text(ydl, url: str, headers: dict, cancel: CancelToken) -> str:
@@ -455,7 +427,7 @@ def transfer(
             if status.get("status") == "downloading" and (due_time or due_bytes):
                 take_checkpoint()
 
-    opts = base_options(variant, _StopLogger(events, cancel), [hook], socket_timeout=socket_timeout)
+    opts = base_options(variant, _StopLogger(cancel), [hook], socket_timeout=socket_timeout)
     opts |= {
         "outtmpl": os.path.join(str(work_dir).replace("%", "%%"), f"{MEDIA_STEM}.%(ext)s"),
         "continuedl": True,
@@ -465,6 +437,7 @@ def transfer(
     if variant.container:
         opts["outtmpl"] = os.path.join(str(work_dir).replace("%", "%%"), f"{MEDIA_STEM}.{variant.container}")
     headers = dict(opts["http_headers"])
+    failure: TransferFailed | None = None
     try:
         with _bound_ydl(opts, guard) as ydl:
             cancel.raise_if_cancelled()
@@ -482,11 +455,16 @@ def transfer(
     except DownloadError as exc:
         failure = classify(exc)
         _release_handles(exc)
-        cancel.raise_if_cancelled()
-        raise failure from None
     except (EngineInterrupt, ResumeRefused) as exc:
         _release_handles(exc)
+        # may have been raised while yt-dlp handled its own error, whose text holds the URL
+        exc.__cause__ = exc.__context__ = None
         raise
+    if failure is not None:
+        # outside except: even ``from None`` would leave yt-dlp's error in ``__context__``
+        cancel.raise_if_cancelled()
+        report_failure(events, failure.category, failure.http_status)
+        raise failure
     media = paths["media"]
     if not media.is_file():
         raise TransferFailed("missing_output")

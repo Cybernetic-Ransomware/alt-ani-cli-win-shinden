@@ -4,6 +4,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from offline.servers import (
+    MARKED_HEADERS,
+    MARKED_PATH,
+    MARKED_TAIL,
+    REDIRECT_PATH,
+    Resource,
+    ServerState,
+    marked_variant,
+    random_body,
+    serve,
+)
 from yt_dlp.utils import DownloadError
 
 from alt_ani_cli.content import EXCEPTIONS_PL, error_text
@@ -540,58 +551,112 @@ class TestStrictStagingPreflight:
         assert final.read_bytes() == _OLD
 
 
-def _logged(method: str, message: str) -> list[str]:
-    sink = RecordingSink()
-    getattr(download._EventLogger(sink), method)(message)
-    return [event.redacted_line for event in sink.of(DownloadLog)]
+@pytest.mark.unit
+class TestLoggerKeepsYtdlpTextInside:
+    @pytest.mark.parametrize(
+        ("method", "line"),
+        [
+            ("debug", "[generic] LastC5b: Downloading webpage"),
+            ("info", "[download] Destination: LastC5b"),
+            ("warning", "Retrying https://cdn.example/PathC5b?sig=NamedC5b&BareC5b#FragC5b"),
+            ("error", "Authorization: Bearer AuthC5b"),
+        ],
+    )
+    def test_no_line_becomes_an_event(self, fake_ydl, tmp_path, leaked_markers, method, line):
+        sink = RecordingSink()
+        logger = _run(_hls(), tmp_path, events=sink).opts["logger"]
+        before = list(sink.events)
+        assert leaked_markers(line) != []
+        getattr(logger, method)(line)
+        assert sink.events == before
+
+
+_FINAL_NAME = "Show - ep1.mp4"
 
 
 @pytest.mark.unit
-class TestEventLoggerRedaction:
-    def test_secret_query_value_never_emitted(self):
-        (line,) = _logged("info", "[hlsnative] Downloading m3u8 manifest https://cdn.example/hls/master.m3u8?token=SECRET")
-        assert "SECRET" not in line
-        assert "<redacted>" in line
-        assert "cdn.example/hls/master.m3u8?token=" in line
+@pytest.mark.loopback
+class TestRealYtdlpLeaksNothing:
+    """Runs the installed yt-dlp; only the server is ours."""
 
-    def test_long_line_is_redacted_whole_and_left_untruncated(self):
-        head = "x" * 40 + " https://h.example/m.m3u8?token="
-        assert _logged("info", head + "SECRET_TAIL_VALUE_THAT_IS_LONG") == [head + "<redacted>"]
+    def _server(self, **kwargs) -> ServerState:
+        resource = Resource(random_body(300_000))
+        return ServerState(resources={MARKED_PATH: resource, REDIRECT_PATH: resource}, **kwargs)
 
-    @pytest.mark.parametrize(("method", "prefix"), [("warning", "[warn] "), ("error", "[error] ")])
-    def test_warning_and_error_redacted(self, method, prefix):
-        (line,) = _logged(method, "fragment failed: master.m3u8?token=SECRET&expires=123")
-        assert line.startswith(prefix)
-        assert "SECRET" not in line and "123" not in line
-        assert "master.m3u8?token=<redacted>&expires=<redacted>" in line
-
-    def test_suppressed_prefixes_still_suppressed(self):
-        assert _logged("info", "[generic] Extracting URL: https://h/m?token=SECRET") == []
-
-    def test_debug_chatter_is_dropped_but_plain_debug_lines_pass(self):
-        assert _logged("debug", "[debug] Command-line config: []") == []
-        assert _logged("debug", "[download] 100% of 5.00MiB") == ["[download] 100% of 5.00MiB"]
-
-    def test_real_ytdlp_timeout_message_does_not_leak(self):
-        msg = (
-            "ERROR: [generic] master: Unable to download webpage: "
-            "https://host.example/hls/master.m3u8?token=THIS_MUST_NOT_LEAK&expires=999 (caused by TransportError('timed out'))"
-        )
-        (line,) = _logged("error", msg)
-        assert "THIS_MUST_NOT_LEAK" not in line
-        assert "999" not in line
-        assert "host.example/hls/master.m3u8?token=<redacted>&expires=<redacted>" in line
-        assert "timed out" in line
-
-    def test_local_paths_untouched(self):
-        (line,) = _logged("info", r"[download] Destination: C:\Users\Test\Videos\Show - ep4.mp4")
-        assert r"C:\Users\Test\Videos\Show - ep4.mp4" in line
-
-    def test_run_wires_the_logger_to_the_event_sink(self, fake_ydl, tmp_path):
+    @pytest.mark.parametrize("redirected", [False, True])
+    def test_success(self, tmp_path, capfd, leaked_markers, redirected):
+        state = self._server(redirects={MARKED_PATH: f"{REDIRECT_PATH}?sig=NamedC5b"} if redirected else {})
         sink = RecordingSink()
-        ydl = _run(_hls(), tmp_path, events=sink)
-        ydl.opts["logger"].warning("retrying https://h/s1.ts?token=SECRET")
-        assert sink.of(DownloadLog) == [DownloadLog(redacted_line="[warn] retrying https://h/s1.ts?token=<redacted>")]
+        with serve(state) as url:
+            assert download.run(marked_variant(url), _EP, _SERIES, tmp_path, events=sink) is True
+        assert (tmp_path / _FINAL_NAME).read_bytes() == state.resources[MARKED_PATH].body
+        method, target, headers = state.requests[0]
+        assert (method, target) == ("GET", MARKED_TAIL)
+        assert MARKED_HEADERS.items() <= headers.items()
+        assert (REDIRECT_PATH in [path for _, path, *_ in state.log]) is redirected
+        assert leaked_markers(*sink.events, *capfd.readouterr()) == []
+        assert sink.events == [
+            DownloadStarted(title="Show", episode_label="1", directory=str(tmp_path)),
+            DownloadSaved(path=str(tmp_path / _FINAL_NAME)),
+        ]
+
+    def test_retry_that_succeeds(self, tmp_path, leaked_markers):
+        state = self._server(get_failures={2: 503})
+        sink = RecordingSink()
+        with serve(state) as url:
+            download.run(marked_variant(url), _EP, _SERIES, tmp_path, events=sink)
+        assert state.gets == 3
+        assert (tmp_path / _FINAL_NAME).read_bytes() == state.resources[MARKED_PATH].body
+        assert len(sink.of(DownloadSaved)) == 1
+        assert leaked_markers(*sink.events) == []
+
+    @pytest.mark.parametrize(
+        ("failures", "gets", "reason"),
+        [
+            ({1: 403}, 1, ["[error] HTTP 403"]),
+            ({2: 403}, 2, ["[error] HTTP 403"]),
+            # once its retries run out yt-dlp reports only text, so there is no status to show
+            (dict.fromkeys(range(2, 20), 503), 12, []),
+        ],
+        ids=["probe", "media", "retries-exhausted"],
+    )
+    def test_final_http_error(self, tmp_path, capfd, leaked_markers, failures, gets, reason):
+        final = _existing_final(tmp_path)
+        state = self._server(get_failures=failures)
+        sink = RecordingSink()
+        with serve(state) as url, pytest.raises(DownloadFailedError) as info:
+            download.run(marked_variant(url), _EP, _SERIES, tmp_path, confirm_overwrite=lambda _: True, events=sink)
+        assert state.gets == gets
+        assert final.read_bytes() == _OLD
+        assert [p.name for p in tmp_path.iterdir()] == [final.name]
+        assert leaked_markers(info.value, *sink.events, *capfd.readouterr()) == []
+        assert [event.redacted_line for event in sink.of(DownloadLog)] == reason
+        assert sink.of(DownloadSaved) == []
+
+    def test_error_racing_a_cancel_is_a_cancel_without_a_reason(self, tmp_path, leaked_markers):
+        token = CancelToken()
+        state = self._server(get_failures={1: 403}, on_request=lambda *_: token.cancel())
+        sink = RecordingSink()
+        with serve(state) as url, pytest.raises(OperationCancelled) as info:
+            download.run(marked_variant(url), _EP, _SERIES, tmp_path, events=sink, cancel=token)
+        assert leaked_markers(info.value, *sink.events) == []
+        assert sink.of(DownloadLog) == []
+
+
+@pytest.mark.unit
+class TestInterruptDropsYtdlpContext:
+    @pytest.mark.parametrize("interrupt", [KeyboardInterrupt, OperationCancelled])
+    def test_interrupt_raised_while_ytdlp_handles_an_error(self, fake_ydl, tmp_path, leaked_markers, interrupt):
+        class _InterruptedYDL(_FakeYDL):
+            def process_ie_result(self, info: dict, download: bool = True) -> dict:
+                try:
+                    raise DownloadError("ERROR: https://cdn.example/LastC5b")
+                except DownloadError:
+                    raise interrupt  # noqa: B904
+
+        with patch("yt_dlp.YoutubeDL", _InterruptedYDL), pytest.raises(interrupt) as info:
+            _run(_hls(), tmp_path)
+        assert leaked_markers(info.value) == []
 
 
 @pytest.mark.unit
